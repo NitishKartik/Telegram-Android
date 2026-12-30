@@ -24,8 +24,8 @@ import java.util.Arrays;
 public class UserConfig extends BaseController {
 
     public static int selectedAccount;
-    public final static int MAX_ACCOUNT_DEFAULT_COUNT = 3;
-    public final static int MAX_ACCOUNT_COUNT = 4;
+    public final static int MAX_ACCOUNT_DEFAULT_COUNT = 20;
+    public final static int MAX_ACCOUNT_COUNT = 20;
 
     private final Object sync = new Object();
     private volatile boolean configLoaded;
@@ -64,6 +64,8 @@ public class UserConfig extends BaseController {
     public boolean showCallsTab;
     public boolean hasSecureData;
     public int loginTime;
+    public boolean isSessionFileAccount;
+    public volatile boolean sessionFileConnected;
     public TLGen_help_TermsOfService unacceptedTermsOfService;
     public long autoDownloadConfigLoadTime;
 
@@ -122,7 +124,7 @@ public class UserConfig extends BaseController {
     }
 
     public static int getMaxAccountCount() {
-        return hasPremiumOnAccounts() ? 5 : 3;
+        return MAX_ACCOUNT_COUNT;
     }
 
     public int getNewMessageId() {
@@ -163,6 +165,7 @@ public class UserConfig extends BaseController {
                     editor.putBoolean("showCallsTab", showCallsTab);
                     editor.putBoolean("suggestContacts", suggestContacts);
                     editor.putBoolean("hasSecureData", hasSecureData);
+                    editor.putBoolean("isSessionFileAccount", isSessionFileAccount);
                     editor.putBoolean("notificationsSettingsLoaded4", notificationsSettingsLoaded);
                     editor.putBoolean("notificationsSignUpSettingsLoaded", notificationsSignUpSettingsLoaded);
                     editor.putLong("autoDownloadConfigLoadTime", autoDownloadConfigLoadTime);
@@ -315,6 +318,8 @@ public class UserConfig extends BaseController {
             showCallsTab = preferences.getBoolean("showCallsTab", false);
             suggestContacts = preferences.getBoolean("suggestContacts", true);
             hasSecureData = preferences.getBoolean("hasSecureData", false);
+            isSessionFileAccount = preferences.getBoolean("isSessionFileAccount", false);
+            sessionFileConnected = false;
             notificationsSettingsLoaded = preferences.getBoolean("notificationsSettingsLoaded4", false);
             notificationsSignUpSettingsLoaded = preferences.getBoolean("notificationsSignUpSettingsLoaded", false);
             autoDownloadConfigLoadTime = preferences.getLong("autoDownloadConfigLoadTime", 0);
@@ -501,6 +506,8 @@ public class UserConfig extends BaseController {
         unacceptedTermsOfService = null;
         filtersLoaded = false;
         hasSecureData = false;
+        isSessionFileAccount = false;
+        sessionFileConnected = false;
         loginTime = (int) (System.currentTimeMillis() / 1000);
         lastContactsSyncTime = (int) (System.currentTimeMillis() / 1000) - 23 * 60 * 60;
         lastHintsSyncTime = (int) (System.currentTimeMillis() / 1000) - 25 * 60 * 60;

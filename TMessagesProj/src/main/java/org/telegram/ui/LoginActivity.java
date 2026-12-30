@@ -149,6 +149,8 @@ import org.telegram.messenger.R;
 import org.telegram.messenger.SRPHelper;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.SessionFileImporter;
+import org.telegram.messenger.SessionConnectionManager;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.RequestDelegate;
@@ -1238,10 +1240,79 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
 
     @Override
     public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
+        if (requestCode == SessionFileImporter.REQUEST_CODE_SESSION_FILE) {
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null && getParentActivity() != null) {
+                startSessionFileImport(data.getData());
+            }
+            return;
+        }
         LoginActivityRegisterView registerView = (LoginActivityRegisterView) views[VIEW_REGISTER];
         if (registerView != null) {
             registerView.imageUpdater.onActivityResult(requestCode, resultCode, data);
         }
+    }
+
+    private void showSessionFileLoginWarning() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        builder.setTitle(getString(R.string.SessionFileLoginTitle));
+        builder.setMessage(getString(R.string.SessionFileLoginWarning));
+        builder.setPositiveButton(getString(R.string.SessionFileChooseButton), (dialog, which) -> SessionFileImporter.openFilePicker(this));
+        builder.setNegativeButton(getString(R.string.Cancel), null);
+        showDialog(builder.create());
+    }
+
+    private void startSessionFileImport(android.net.Uri uri) {
+        if (getParentActivity() == null) {
+            return;
+        }
+        final AlertDialog progress = new AlertDialog(getParentActivity(), AlertDialog.ALERT_TYPE_SPINNER);
+        progress.setMessage(getString(R.string.SessionFileImporting));
+        progress.setCanCancel(false);
+        try {
+            progress.show();
+        } catch (Throwable ignore) {
+        }
+        final int preferred = currentAccount;
+        SessionFileImporter.importFromUriAsync(getParentActivity().getApplicationContext(), uri, preferred, result -> {
+            try {
+                progress.dismiss();
+            } catch (Throwable ignore) {
+            }
+            if (!result.success) {
+                needShowAlert(getString(R.string.SessionFileLoginTitle), result.errorMessage);
+                return;
+            }
+            final int slot = result.accountSlot;
+            final TLGen_User user = result.user;
+            MessagesController.getInstance(slot).cleanup();
+            ConnectionsManager.getInstance(slot).setUserId(user.id);
+            UserConfig.getInstance(slot).clearConfig();
+            UserConfig.getInstance(slot).isSessionFileAccount = true;
+            UserConfig.getInstance(slot).sessionFileConnected = true;
+            UserConfig.getInstance(slot).syncContacts = syncContacts;
+            UserConfig.getInstance(slot).setCurrentUser(user);
+            UserConfig.getInstance(slot).saveConfig(true);
+            MessagesStorage.getInstance(slot).cleanup(true);
+            ArrayList<TLGen_User> users = new ArrayList<>();
+            users.add(user);
+            MessagesStorage.getInstance(slot).putUsersAndChats(users, null, true, true);
+            MessagesController.getInstance(slot).putUser(user, false);
+            ContactsController.getInstance(slot).checkAppAccount();
+            MessagesController.getInstance(slot).checkPromoInfo(true);
+            ConnectionsManager.getInstance(slot).updateDcSettings();
+            MessagesController.getInstance(slot).loadAppConfig();
+            MessagesController.getInstance(slot).loadWebBrowserConfig();
+            MessagesController.getInstance(slot).checkPeerColors(false);
+            SessionConnectionManager.resetPromptState();
+            if (getParentActivity() instanceof LaunchActivity) {
+                ((LaunchActivity) getParentActivity()).switchToAccount(slot, true);
+            } else {
+                needFinishActivity(false, false, 0);
+            }
+        });
     }
 
     private void needShowAlert(String title, String text) {
@@ -2594,6 +2665,19 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                     }
                     loadCountries();
                 });
+            }
+
+            if (activityMode == MODE_LOGIN) {
+                TextView sessionLoginButton = new TextView(context);
+                sessionLoginButton.setText(getString(R.string.SessionFileLoginButton));
+                sessionLoginButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+                sessionLoginButton.setTypeface(AndroidUtilities.bold());
+                sessionLoginButton.setGravity(Gravity.CENTER);
+                sessionLoginButton.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4));
+                sessionLoginButton.setBackground(Theme.createSimpleSelectorRoundRectDrawable(AndroidUtilities.dp(8), 0, Theme.getColor(Theme.key_listSelector)));
+                sessionLoginButton.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(10), AndroidUtilities.dp(16), AndroidUtilities.dp(10));
+                addView(sessionLoginButton, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 16, 12, 16, 4));
+                sessionLoginButton.setOnClickListener(v -> showSessionFileLoginWarning());
             }
 
             if (bottomMargin > 0 && !AndroidUtilities.isSmallScreen()) {

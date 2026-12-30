@@ -15,6 +15,9 @@
 #include <fcntl.h>
 #include <memory.h>
 #include <openssl/rand.h>
+#include <openssl/sha.h>
+#include <mutex>
+#include <condition_variable>
 #include <memory>
 #include <string>
 #include <cinttypes>
@@ -129,24 +132,21 @@ ConnectionsManager::~ConnectionsManager() {
 }
 
 ConnectionsManager& ConnectionsManager::getInstance(int32_t instanceNum) {
-    switch (instanceNum) {
-        case 0:
-            static ConnectionsManager instance0(0);
-            return instance0;
-        case 1:
-            static ConnectionsManager instance1(1);
-            return instance1;
-        case 2:
-            static ConnectionsManager instance2(2);
-            return instance2;
-        case 3:
-            static ConnectionsManager instance3(3);
-            return instance3;
-        case 4:
-        default:
-            static ConnectionsManager instance4(4);
-            return instance4;
+    static ConnectionsManager *instances[MAX_ACCOUNT_COUNT] = {};
+    static std::mutex instancesMutex;
+    if (instanceNum < 0 || instanceNum >= MAX_ACCOUNT_COUNT) {
+        instanceNum = 0;
     }
+    ConnectionsManager *inst = instances[instanceNum];
+    if (inst == nullptr) {
+        std::lock_guard<std::mutex> lock(instancesMutex);
+        inst = instances[instanceNum];
+        if (inst == nullptr) {
+            inst = new ConnectionsManager(instanceNum);
+            instances[instanceNum] = inst;
+        }
+    }
+    return *inst;
 }
 
 void ConnectionsManager::checkPendingTasks() {
@@ -1335,6 +1335,9 @@ inline std::string decodeSecret(std::string secret) {
 }
 
 void ConnectionsManager::updateDcSettings(uint32_t dcNum, bool workaround, bool ifLoadingTryAgain) {
+    if (manualDisconnect.load()) {
+        return;
+    }
     if (workaround) {
         if (updatingDcSettingsWorkaround) {
             return;
@@ -1546,7 +1549,7 @@ void ConnectionsManager::setDelegate(ConnectiosManagerDelegate *connectiosManage
 }
 
 void ConnectionsManager::setPushConnectionEnabled(bool value) {
-    pushConnectionEnabled = value;
+    pushConnectionEnabled = manualDisconnect.load() ? false : value;
     // The main session stands for the push connection in tgnet's sleep (engineSessionSleeps).
     scheduleTask([&] {
         engineApplyPause();
@@ -1685,7 +1688,7 @@ void ConnectionsManager::init(uint32_t version, int32_t layer, int32_t apiId, st
     }
     pthread_create(&networkThread, nullptr, (ConnectionsManager::ThreadProc), this);
 
-    if (needLoadConfig) {
+    if (needLoadConfig && !manualDisconnect.load()) {
         updateDcSettings(0, false, false);
     }
 }
@@ -1754,7 +1757,13 @@ void ConnectionsManager::setSystemLangCode(std::string langCode) {
 }
 
 void ConnectionsManager::resumeNetwork(bool partial) {
+    if (manualDisconnect.load()) {
+        return;
+    }
     scheduleTask([&, partial] {
+        if (manualDisconnect.load()) {
+            return;
+        }
         if (lastMonotonicPauseTime != 0) {
             int64_t diff = (getCurrentTimeMonotonicMillis() - lastMonotonicPauseTime) / 1000;
             int64_t systemDiff = getCurrentTime() - lastSystemPauseTime;
@@ -1802,9 +1811,16 @@ void ConnectionsManager::pauseNetwork() {
 
 void ConnectionsManager::setNetworkAvailable(bool value, int32_t type, bool slow) {
     scheduleTask([&, value, type, slow] {
-        engineNetworkChanged(value, type);
         networkAvailable = value;
         currentNetworkType = type;
+        if (manualDisconnect.load()) {
+            connectionState = ConnectionStateWaitingForNetwork;
+            if (delegate != nullptr) {
+                delegate->onConnectionStateChanged(connectionState, instanceNum);
+            }
+            return;
+        }
+        engineNetworkChanged(value, type);
         if (!networkAvailable) {
             connectionState = ConnectionStateWaitingForNetwork;
         }
@@ -1812,6 +1828,97 @@ void ConnectionsManager::setNetworkAvailable(bool value, int32_t type, bool slow
             delegate->onConnectionStateChanged(connectionState, instanceNum);
         }
     });
+}
+
+void ConnectionsManager::setManualDisconnect(bool disconnected) {
+    manualDisconnect.store(disconnected);
+    scheduleTask([&, disconnected] {
+        if (disconnected) {
+            networkPaused = true;
+            pushConnectionEnabled = false;
+            lastMonotonicPauseTime = lastPauseTime = getCurrentTimeMonotonicMillis();
+            lastSystemPauseTime = getCurrentTime();
+            engineSetOnline(false);
+            engineDestroySessions(-1);
+            connectionState = ConnectionStateWaitingForNetwork;
+            if (delegate != nullptr) {
+                delegate->onConnectionStateChanged(connectionState, instanceNum);
+            }
+            if (LOGS_ENABLED) DEBUG_D("account%d: manual disconnect (sessions destroyed)", instanceNum);
+        } else {
+            networkPaused = false;
+            lastPauseTime = 0;
+            lastMonotonicPauseTime = 0;
+            lastSystemPauseTime = 0;
+            engineNetworkChanged(networkAvailable, currentNetworkType);
+            engineSetOnline(true);
+            engineSetPaused(false);
+            connectionState = ConnectionStateConnecting;
+            if (delegate != nullptr) {
+                delegate->onConnectionStateChanged(connectionState, instanceNum);
+            }
+            updateDcSettings(0, false, false);
+            processRequestQueue();
+            if (LOGS_ENABLED) DEBUG_D("account%d: manual connect (resumed)", instanceNum);
+        }
+    });
+}
+
+bool ConnectionsManager::importSession(int32_t dcId, const std::string &serverAddress, int32_t port, const uint8_t *authKey, size_t authKeyLen, bool isTestBackend) {
+    if (authKey == nullptr || authKeyLen != 256 || dcId < 1 || dcId > 5) {
+        return false;
+    }
+    struct ImportState {
+        uint8_t keyCopy[256];
+        int64_t keyId = 0;
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool finished = false;
+        bool ok = false;
+    };
+    auto state = std::make_shared<ImportState>();
+    memcpy(state->keyCopy, authKey, 256);
+    uint8_t hash[SHA_DIGEST_LENGTH];
+    SHA1(state->keyCopy, 256, hash);
+    memcpy(&state->keyId, hash + 12, sizeof(int64_t));
+
+    scheduleTask([this, state, dcId, serverAddress, port, isTestBackend] {
+        engineDestroySessions(-1);
+        testBackend = isTestBackend;
+        datacenters.clear();
+        initDatacenters();
+        Datacenter *dc = getDatacenterWithId((uint32_t) dcId);
+        if (dc != nullptr) {
+            if (!serverAddress.empty() && port > 0 && port <= 65535) {
+                uint32_t flags = serverAddress.find(':') != std::string::npos ? TcpAddressFlagIpv6 : 0;
+                dc->addAddressAndPort(serverAddress, (uint32_t) port, flags, "");
+            }
+            dc->clearAuthKey();
+            dc->authKeyPerm = new ByteArray(state->keyCopy, 256);
+            dc->authKeyPermId = state->keyId;
+            dc->authorized = true;
+            currentDatacenterId = (uint32_t) dcId;
+            manualDisconnect.store(false);
+            networkPaused = false;
+            lastPauseTime = 0;
+            lastMonotonicPauseTime = 0;
+            lastSystemPauseTime = 0;
+            saveConfig();
+            engineSetOnline(true);
+            engineSetPaused(false);
+            state->ok = true;
+        }
+        memset(state->keyCopy, 0, sizeof(state->keyCopy));
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->finished = true;
+        }
+        state->cv.notify_one();
+    });
+
+    std::unique_lock<std::mutex> lock(state->mutex);
+    state->cv.wait_for(lock, std::chrono::seconds(10), [&state] { return state->finished; });
+    return state->ok;
 }
 
 void ConnectionsManager::setIpStrategy(uint8_t value) {

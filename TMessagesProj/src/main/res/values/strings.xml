@@ -12327,4 +12327,17 @@
     <string name="SimBindLimitedText">Some features are limited until the SIM card with your number **%1$s** is confirmed in this phone.</string>
     <string name="TimelinePrecisionTip">Hold a handle to trim precisely</string>
     <string name="TimelineSecondsShort">%1$s s</string>
+    <string name="SessionFileLoginButton">Log in with Session File</string>
+    <string name="SessionFileLoginTitle">Login using Session File</string>
+    <string name="SessionFileLoginWarning">Select a Telethon (.session), Pyrogram v2 (.session), or Telegram Android (tgnet.dat) file. Do NOT run the same session file simultaneously in another client — Telegram may permanently revoke it (AUTH_KEY_DUPLICATED). Session-file accounts start disconnected when you reopen the app and auto-disconnect 30s after exiting.</string>
+    <string name="SessionFileChooseButton">Choose File</string>
+    <string name="SessionFileImporting">Validating session file…</string>
+    <string name="SessionFileConnect">Connect Session</string>
+    <string name="SessionFileDisconnect">Disconnect Session</string>
+    <string name="SessionFileDisconnectAndExit">Disconnect &amp; Exit</string>
+    <string name="SessionFileStayOffline">Stay Offline</string>
+    <string name="SessionFileDisconnectedTitle">Session Disconnected</string>
+    <string name="SessionFileDisconnectedMessage">This session-file account is currently disconnected from Telegram servers to protect the session key. Tap Connect to go online.</string>
+    <string name="SessionFileConnectedNotice">Session connected to Telegram servers</string>
+    <string name="SessionFileDisconnectedNotice">Session disconnected from Telegram servers</string>
 </resources>

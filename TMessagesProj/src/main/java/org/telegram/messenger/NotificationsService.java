@@ -31,6 +31,12 @@ public class NotificationsService extends Service {
         return null;
     }
 
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        SessionConnectionManager.disconnectAllNow();
+        super.onTaskRemoved(rootIntent);
+    }
+
     public void onDestroy() {
         super.onDestroy();
         SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();

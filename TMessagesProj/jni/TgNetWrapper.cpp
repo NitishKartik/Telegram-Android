@@ -256,6 +256,38 @@ void setSimBindFrozen(JNIEnv *env, jclass c, jint instanceNum, jboolean frozen) 
     ConnectionsManager::getInstance(instanceNum).setSimBindFrozen(frozen);
 }
 
+void setManualDisconnect(JNIEnv *env, jclass c, jint instanceNum, jboolean disconnected) {
+    ConnectionsManager::getInstance(instanceNum).setManualDisconnect(disconnected);
+}
+
+jboolean importSession(JNIEnv *env, jclass c, jint instanceNum, jint dcId, jstring serverAddress, jint port, jbyteArray authKey, jboolean isTestBackend) {
+    if (authKey == nullptr) {
+        return JNI_FALSE;
+    }
+    jsize len = env->GetArrayLength(authKey);
+    if (len != 256) {
+        return JNI_FALSE;
+    }
+    jbyte *bytes = env->GetByteArrayElements(authKey, nullptr);
+    if (bytes == nullptr) {
+        return JNI_FALSE;
+    }
+    std::string addrStr;
+    if (serverAddress != nullptr) {
+        const char *cstr = env->GetStringUTFChars(serverAddress, nullptr);
+        if (cstr != nullptr) {
+            addrStr = cstr;
+            env->ReleaseStringUTFChars(serverAddress, cstr);
+        }
+    }
+    bool ok = ConnectionsManager::getInstance(instanceNum).importSession(
+            dcId, addrStr, port, reinterpret_cast<const uint8_t *>(bytes), (size_t) len, isTestBackend
+    );
+    memset(bytes, 0, (size_t) len);
+    env->ReleaseByteArrayElements(authKey, bytes, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
 void switchBackend(JNIEnv *env, jclass c, jint instanceNum, jboolean restart) {
     ConnectionsManager::getInstance(instanceNum).switchBackend(restart);
 }
@@ -535,6 +567,8 @@ static JNINativeMethod ConnectionsManagerMethods[] = {
         {"native_receivedIntegrityCheckClassic", "(IILjava/lang/String;Ljava/lang/String;)V", (void *) receivedIntegrityCheckClassic},
         {"native_receivedCaptchaResult", "(IIILjava/lang/String;)V", (void *) receivedCaptchaResult},
         {"native_isGoodPrime", "([BI)Z", (void *) isGoodPrime},
+        {"native_setManualDisconnect", "(IZ)V", (void *) setManualDisconnect},
+        {"native_importSession", "(IILjava/lang/String;I[BZ)Z", (void *) importSession},
 };
 
 inline int registerNativeMethods(JNIEnv *env, const char *className, JNINativeMethod *methods, int methodsCount) {

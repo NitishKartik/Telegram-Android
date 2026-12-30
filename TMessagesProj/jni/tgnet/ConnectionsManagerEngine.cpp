@@ -419,6 +419,9 @@ void ConnectionsManager::engineRememberAddresses(EngineSession &session, EngineS
 }
 
 void ConnectionsManager::engineMakeAuthKey(Datacenter *datacenter) {
+    if (manualDisconnect.load()) {
+        return;
+    }
     uint32_t datacenterId = datacenter->getDatacenterId();
     uint64_t key = engineSessionKey(datacenterId, ENGINE_KEY_MAKER_TYPE);
     if (engine->sessions.find(key) != engine->sessions.end() || datacenter->hasPermanentAuthKey()) {
@@ -679,6 +682,9 @@ void ConnectionsManager::engineApplyEnvironment() {
 }
 
 void ConnectionsManager::engineSetOnline(bool online) {
+    if (manualDisconnect.load() && online) {
+        return;
+    }
     if (engine->online == online) {
         return;
     }
@@ -693,10 +699,16 @@ void ConnectionsManager::engineSetOnline(bool online) {
 // session id is the engine's own, and account.registerDevice with token_type 7 needs it). An update arriving then
 // wakes the app as an internal push does.
 bool ConnectionsManager::engineSessionSleeps(bool main) {
+    if (manualDisconnect.load()) {
+        return true;
+    }
     return engine->paused && !(main && pushConnectionEnabled && currentUserId != 0);
 }
 
 void ConnectionsManager::engineSetPaused(bool paused) {
+    if (manualDisconnect.load() && !paused) {
+        return;
+    }
     if (engine->paused == paused) {
         return;
     }
@@ -706,7 +718,7 @@ void ConnectionsManager::engineSetPaused(bool paused) {
     if (!paused && engine->mainStateFlags >= 0) {
         engineApplyConnectionState((uint32_t) engine->mainStateFlags);
     }
-    if (paused && !engineSessionSleeps(true)) {
+    if (paused && !manualDisconnect.load() && !engineSessionSleeps(true)) {
         // The push connection's stand-in must exist even with nothing to send (it is made by the first request).
         getEngineSession(getDatacenterWithId(currentDatacenterId), ConnectionTypeGeneric);
     }
@@ -725,6 +737,9 @@ void ConnectionsManager::engineApplyPause() {
 }
 
 void ConnectionsManager::engineNetworkChanged(bool available, int32_t type) {
+    if (manualDisconnect.load() && available) {
+        return;
+    }
     engine->connectingSince = 0;
     if (type != currentNetworkType) {
         // Another network: the address that worked on the old one is only a guess.
@@ -1005,6 +1020,9 @@ void ConnectionsManager::engineCheckReachability() {
 }
 
 void ConnectionsManager::processRequestQueue() {
+    if (manualDisconnect.load()) {
+        return;
+    }
     engineCheckProxyTimeouts();
     std::map<uint32_t, uint32_t> downloadRunning;
     std::vector<uint32_t> unknownDatacenters;

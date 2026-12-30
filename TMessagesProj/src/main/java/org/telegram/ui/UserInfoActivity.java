@@ -32,6 +32,7 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.SessionConnectionManager;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLMethod;
@@ -296,6 +297,8 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
     private static final int INFO_BIRTHDAY = 9;
     private static final int BUTTON_ADD_ACCOUNT = 10;
     private static final int BUTTON_LOGOUT = 11;
+    private static final int BUTTON_SESSION_TOGGLE = 12;
+    private static final int BUTTON_SESSION_EXIT = 13;
 
     private final ArrayList<Integer> accountNumbers = new ArrayList<>();
     private void updateAccounts() {
@@ -444,6 +447,23 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
                 items.add(UItem.asShadow(null));
             }
         }
+        if (SessionConnectionManager.isSessionFileAccount(currentAccount)) {
+            final boolean conn = SessionConnectionManager.isConnected(currentAccount);
+            items.add(InfoCell.Factory.of(
+                BUTTON_SESSION_TOGGLE,
+                conn ? R.drawable.msg_leave : R.drawable.msg_retry,
+                getString(conn ? R.string.SessionFileDisconnect : R.string.SessionFileConnect),
+                null,
+                0
+            ).accent());
+            items.add(InfoCell.Factory.of(
+                BUTTON_SESSION_EXIT,
+                R.drawable.msg_leave,
+                getString(R.string.SessionFileDisconnectAndExit),
+                null,
+                0
+            ).red());
+        }
         logoutRow = items.size();
         items.add(InfoCell.Factory.of(BUTTON_LOGOUT, R.drawable.msg_leave, getString(R.string.LogOut), null, 0).red());
         items.add(UItem.asShadow(-4, null));
@@ -480,13 +500,8 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
                     }
                 }
             }
-            if (!UserConfig.hasPremiumOnAccounts()) {
-                freeAccounts -= (UserConfig.MAX_ACCOUNT_COUNT - UserConfig.MAX_ACCOUNT_DEFAULT_COUNT);
-            }
             if (freeAccounts > 0 && availableAccount != null) {
                 presentFragment(new LoginActivity(availableAccount));
-            } else if (!UserConfig.hasPremiumOnAccounts()) {
-                showDialog(new LimitReachedBottomSheet(this, getContext(), TYPE_ACCOUNTS, currentAccount, null));
             }
         } else if (item.instanceOf(SettingsActivity.AccountCell.Factory.class)) {
             final int account = item.intValue;
@@ -548,6 +563,19 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
             presentFragment(new ActionIntroActivity(ActionIntroActivity.ACTION_TYPE_CHANGE_PHONE_NUMBER));
         } else if (item.id == INFO_USERNAME) {
             presentFragment(new ChangeUsernameActivity());
+        } else if (item.id == BUTTON_SESSION_TOGGLE) {
+            if (SessionConnectionManager.isConnected(currentAccount)) {
+                SessionConnectionManager.disconnect(currentAccount);
+                SessionConnectionManager.showStatusBulletin(getParentActivity(), false);
+            } else {
+                SessionConnectionManager.connect(currentAccount);
+                SessionConnectionManager.showStatusBulletin(getParentActivity(), true);
+            }
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
+        } else if (item.id == BUTTON_SESSION_EXIT) {
+            SessionConnectionManager.disconnectAndExit(getParentActivity());
         } else if (item.id == BUTTON_LOGOUT) {
             presentFragment(new LogoutActivity());
         }

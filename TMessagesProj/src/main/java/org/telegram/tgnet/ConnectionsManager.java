@@ -178,7 +178,12 @@ public class ConnectionsManager extends BaseController {
             config.mkdirs();
         }
         String configPath = config.toString();
-        boolean enablePushConnection = isPushConnectionEnabled();
+        getUserConfig().loadConfig();
+        boolean isSessionOffline = getUserConfig().isSessionFileAccount && !getUserConfig().sessionFileConnected;
+        if (isSessionOffline) {
+            native_setManualDisconnect(currentAccount, true);
+        }
+        boolean enablePushConnection = !getUserConfig().isSessionFileAccount && isPushConnectionEnabled();
         try {
             systemLangCode = LocaleController.getSystemLocaleStringIso639().toLowerCase();
             langCode = LocaleController.getLocaleStringIso639().toLowerCase();
@@ -619,7 +624,25 @@ public class ConnectionsManager extends BaseController {
         native_setUserId(currentAccount, id);
     }
 
+    public boolean isManualDisconnectRequested() {
+        return getUserConfig().isSessionFileAccount && !getUserConfig().sessionFileConnected;
+    }
+
+    public void setManualDisconnect(boolean disconnected) {
+        native_setManualDisconnect(currentAccount, disconnected);
+        if (disconnected) {
+            connectionState = ConnectionStateWaitingForNetwork;
+        }
+    }
+
+    public boolean importSession(int dcId, String serverAddress, int port, byte[] authKey, boolean isTestBackend) {
+        return native_importSession(currentAccount, dcId, serverAddress != null ? serverAddress : "", port, authKey, isTestBackend);
+    }
+
     public void checkConnection() {
+        if (isManualDisconnectRequested()) {
+            return;
+        }
         byte selectedStrategy = getIpStrategy();
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("selected ip strategy " + selectedStrategy);
@@ -629,7 +652,7 @@ public class ConnectionsManager extends BaseController {
     }
 
     public void setPushConnectionEnabled(boolean value) {
-        native_setPushConnectionEnabled(currentAccount, value);
+        native_setPushConnectionEnabled(currentAccount, getUserConfig().isSessionFileAccount ? false : value);
     }
 
     public void init(int version, int layer, int apiId, String deviceModel, String systemVersion, String appVersion, String langCode, String systemLangCode, String configPath, String logPath, String regId, String cFingerprint, int timezoneOffset, long userId, boolean userPremium, boolean enablePushConnection) {
@@ -721,10 +744,16 @@ public class ConnectionsManager extends BaseController {
     }
 
     public void resumeNetworkMaybe() {
+        if (isManualDisconnectRequested()) {
+            return;
+        }
         native_resumeNetwork(currentAccount, true);
     }
 
     public void updateDcSettings() {
+        if (isManualDisconnectRequested()) {
+            return;
+        }
         native_updateDcSettings(currentAccount);
     }
 
@@ -769,6 +798,10 @@ public class ConnectionsManager extends BaseController {
             if (appResumeCount < 0) {
                 appResumeCount = 0;
             }
+        }
+        if (isManualDisconnectRequested()) {
+            native_pauseNetwork(currentAccount);
+            return;
         }
         if (appResumeCount == 0) {
             if (lastPauseTime == 0) {
@@ -995,6 +1028,8 @@ public class ConnectionsManager extends BaseController {
     public static native void native_receivedIntegrityCheckClassic(int currentAccount, int requestToken, String nonce, String token);
     public static native void native_receivedCaptchaResult(int currentAccount, int requestToken, int generation, String token);
     public static native boolean native_isGoodPrime(byte[] prime, int g);
+    public static native void native_setManualDisconnect(int currentAccount, boolean disconnected);
+    public static native boolean native_importSession(int currentAccount, int dcId, String serverAddress, int port, byte[] authKey, boolean isTestBackend);
 
     public static int generateClassGuid() {
         return lastClassGuid++;

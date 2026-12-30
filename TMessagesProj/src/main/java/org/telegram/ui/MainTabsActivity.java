@@ -52,6 +52,7 @@ import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
+import org.telegram.messenger.SessionConnectionManager;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.TLRPC;
@@ -709,13 +710,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                         }
                     }
                 }
-                if (!UserConfig.hasPremiumOnAccounts()) {
-                    freeAccounts -= (UserConfig.MAX_ACCOUNT_COUNT - UserConfig.MAX_ACCOUNT_DEFAULT_COUNT);
-                }
                 if (freeAccounts > 0 && availableAccount != null) {
                     presentFragment(new LoginActivity(availableAccount));
-                } else if (!UserConfig.hasPremiumOnAccounts()) {
-                    showDialog(new LimitReachedBottomSheet(this, getContext(), TYPE_ACCOUNTS, currentAccount, null));
                 }
             });
         }
@@ -723,6 +719,30 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         if (BuildConfig.DEBUG_PRIVATE_VERSION) {
             o.add(R.drawable.menu_download_round, "Dump Canvas", () -> AndroidUtilities.runOnUIThread(this::dumpCanvas, 1000));
             o.add(R.drawable.menu_feature_paid, "Test", () -> presentFragment(new NestedRecyclerCoordinatorTestActivity()));
+        }
+
+        if (SessionConnectionManager.isSessionFileAccount(currentAccount)) {
+            final boolean isConn = SessionConnectionManager.isConnected(currentAccount);
+            o.add(
+                isConn ? R.drawable.msg_leave : R.drawable.msg_retry,
+                getString(isConn ? R.string.SessionFileDisconnect : R.string.SessionFileConnect),
+                () -> {
+                    if (isConn) {
+                        SessionConnectionManager.disconnect(currentAccount);
+                        SessionConnectionManager.showStatusBulletin(getParentActivity(), false);
+                    } else {
+                        SessionConnectionManager.connect(currentAccount);
+                        SessionConnectionManager.showStatusBulletin(getParentActivity(), true);
+                    }
+                }
+            );
+        }
+        if (SessionConnectionManager.hasAnySessionFileAccount()) {
+            o.add(
+                R.drawable.msg_leave,
+                getString(R.string.SessionFileDisconnectAndExit),
+                () -> SessionConnectionManager.disconnectAndExit(getParentActivity())
+            );
         }
 
         if (accountNumbers.size() > 0) {
@@ -791,7 +811,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final TextView textView = new TextView(getContext());
         textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
         ThemeBind.textColor(textView, Theme.key_dialogTextBlack, getResourceProvider());
-        textView.setText(UserObject.getUserName(user));
+        String displayName = UserObject.getUserName(user);
+        if (SessionConnectionManager.isSessionFileAccount(account)) {
+            displayName += SessionConnectionManager.isConnected(account) ? "  • Online" : "  • Offline";
+        }
+        textView.setText(displayName);
         textView.setMaxLines(2);
         textView.setEllipsize(TextUtils.TruncateAt.END);
         btn.addView(textView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 13, 0, 14, 0));

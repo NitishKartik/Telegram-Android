@@ -12,6 +12,7 @@
 #include <pthread.h>
 #include <queue>
 #include <functional>
+#include <atomic>
 #include <sys/epoll.h>
 #include <map>
 #include <atomic>
@@ -90,6 +91,9 @@ public:
     void receivedIntegrityCheckClassic(int32_t requestToken, std::string nonce, std::string token);
     void receivedCaptchaResult(int32_t requestToken, int32_t generation, std::string token);
     void moveToDatacenter(uint32_t datacenterId);
+    void setManualDisconnect(bool disconnected);
+    bool isManualDisconnect() const { return manualDisconnect.load(); }
+    bool importSession(int32_t dcId, const std::string &serverAddress, int32_t port, const uint8_t *authKey, size_t authKeyLen, bool isTestBackend);
 
 private:
     static void *ThreadProc(void *data);
@@ -174,6 +178,7 @@ private:
     int32_t updatingDcStartTime = 0;
     int32_t lastDcUpdateTime = 0;
     bool networkPaused = false;
+    std::atomic<bool> manualDisconnect{false};
     int32_t nextSleepTimeout = CONNECTION_BACKGROUND_KEEP_TIME;
     int64_t lastPauseTime = 0;
     int64_t lastMonotonicPauseTime = 0;

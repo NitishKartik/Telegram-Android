@@ -7132,6 +7132,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         if (RtmpStreamActivity.instance != null) {
             RtmpStreamActivity.instance.onPause();
         }
+        SessionConnectionManager.onAppBackgrounded();
     }
 
     @Override
@@ -7412,8 +7413,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                 overlay.onResume();
             }
         }
+        SessionConnectionManager.onAppResumed();
         ConnectionsManager.getInstance(currentAccount).setAppPaused(false, false);
         updateCurrentConnectionState(currentAccount);
+        SessionConnectionManager.maybeShowDisconnectedPrompt(this, currentAccount);
         if (PhotoViewer.hasInstance() && PhotoViewer.getInstance().isVisible()) {
             PhotoViewer.getInstance().onResume();
         }
