@@ -53,6 +53,10 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.SessionConnectionManager;
+import org.telegram.messenger.SessionUiHelper;
+import android.widget.ImageView;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.TLRPC;
@@ -716,10 +720,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             });
         }
 
-        if (BuildConfig.DEBUG_PRIVATE_VERSION) {
-            o.add(R.drawable.menu_download_round, "Dump Canvas", () -> AndroidUtilities.runOnUIThread(this::dumpCanvas, 1000));
-            o.add(R.drawable.menu_feature_paid, "Test", () -> presentFragment(new NestedRecyclerCoordinatorTestActivity()));
-        }
+        // Upstream debug items (Dump Canvas / Test) intentionally hidden for cleaner UX.
 
         if (SessionConnectionManager.isSessionFileAccount(currentAccount)) {
             final boolean isConn = SessionConnectionManager.isConnected(currentAccount);
@@ -737,6 +738,19 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                 }
             );
         }
+        if (SessionConnectionManager.getConnectedSessionCount() >= 2) {
+            o.add(
+                R.drawable.msg_clear,
+                getString(R.string.SessionFileDisconnectAll),
+                () -> {
+                    SessionConnectionManager.disconnectAllNow();
+                    SessionConnectionManager.showStatusBulletin(getParentActivity(), false);
+                    if (tabs != null && tabs[INDEX_PROFILE] != null) {
+                        tabs[INDEX_PROFILE].updateConnectionDot(currentAccount);
+                    }
+                }
+            );
+        }
         if (SessionConnectionManager.hasAnySessionFileAccount()) {
             o.add(
                 R.drawable.msg_leave,
@@ -749,7 +763,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             if (o.getItemsCount() > 0) o.addGap();
             for (int acc : accountNumbers) {
                 final int account = acc;
-                final View btn = accountView(acc, currentAccount == acc);
+                final View btn = accountView(acc, currentAccount == acc, o);
                 btn.setOnClickListener(v -> {
                     if (currentAccount == account) return;
                     o.dismiss();
@@ -757,7 +771,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                         LaunchActivity.instance.switchToAccount(account, true);
                     }
                 });
-                o.addView(btn, LayoutHelper.createLinear(230, 48));
+                o.addView(btn, LayoutHelper.createLinear(250, 48));
             }
         }
 
@@ -774,29 +788,43 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     }
 
     public LinearLayout accountView(int account, boolean selected) {
+        return accountView(account, selected, null);
+    }
+
+    public LinearLayout accountView(int account, boolean selected, ItemOptions parentMenu) {
         final LinearLayout btn = new LinearLayout(getContext());
         btn.setOrientation(LinearLayout.HORIZONTAL);
         ThemeBind.selectorBackground(btn, Theme.createRadSelectorDrawable(getThemedColor(Theme.key_listSelector), 0, 0), null, ThemeBind.of(Theme.key_listSelector), getResourceProvider());
 
         final TLGen_User user = UserConfig.getInstance(account).getCurrentUser();
+        final boolean isSessionAcc = SessionConnectionManager.isSessionFileAccount(account);
+        final boolean isOnline = SessionConnectionManager.isConnected(account);
 
         final AvatarDrawable avatarDrawable = new AvatarDrawable();
         avatarDrawable.setInfo(user);
 
         final FrameLayout avatarContainer = new FrameLayout(getContext()) {
-            private final Paint selectedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override
             protected void dispatchDraw(@NonNull Canvas canvas) {
                 if (selected) {
-                    selectedPaint.setStyle(Paint.Style.STROKE);
-                    selectedPaint.setStrokeWidth(dp(1.33f));
-                    selectedPaint.setColor(getThemedColor(Theme.key_featuredStickers_addButton));
-                    canvas.drawCircle(getWidth() / 2.0f, getHeight() / 2.0f, dp(16), selectedPaint);
+                    dotPaint.setStyle(Paint.Style.STROKE);
+                    dotPaint.setStrokeWidth(dp(1.33f));
+                    dotPaint.setColor(getThemedColor(Theme.key_featuredStickers_addButton));
+                    canvas.drawCircle(getWidth() / 2.0f, getHeight() / 2.0f, dp(16), dotPaint);
                 }
                 super.dispatchDraw(canvas);
+                // Crisp status dot at bottom-right: Green = Online, Red = Offline
+                dotPaint.setStyle(Paint.Style.FILL);
+                final float cx = getWidth() - dp(5.5f);
+                final float cy = getHeight() - dp(5.5f);
+                dotPaint.setColor(getThemedColor(Theme.key_windowBackgroundWhite));
+                canvas.drawCircle(cx, cy, dp(5.5f), dotPaint);
+                dotPaint.setColor(isOnline ? SessionUiHelper.COLOR_ONLINE : SessionUiHelper.COLOR_OFFLINE);
+                canvas.drawCircle(cx, cy, dp(3.8f), dotPaint);
             }
         };
-        btn.addView(avatarContainer, LayoutHelper.createLinear(34, 34, Gravity.CENTER_VERTICAL, 12, 0, 0, 0));
+        btn.addView(avatarContainer, LayoutHelper.createLinear(36, 36, Gravity.CENTER_VERTICAL, 12, 0, 0, 0));
 
         final BackupImageView avatarView = new BackupImageView(getContext());
         if (selected) {
@@ -806,19 +834,43 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         avatarView.setRoundRadius(dp(16));
         avatarView.getImageReceiver().setCurrentAccount(account);
         avatarView.setForUserOrChat(user, avatarDrawable);
-        avatarContainer.addView(avatarView, LayoutHelper.createLinear(32, 32, Gravity.CENTER, 1, 1, 1, 1));
+        avatarContainer.addView(avatarView, LayoutHelper.createFrame(32, 32, Gravity.CENTER));
 
         final TextView textView = new TextView(getContext());
-        textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
         ThemeBind.textColor(textView, Theme.key_dialogTextBlack, getResourceProvider());
-        String displayName = UserObject.getUserName(user);
-        if (SessionConnectionManager.isSessionFileAccount(account)) {
-            displayName += SessionConnectionManager.isConnected(account) ? "  • Online" : "  • Offline";
-        }
-        textView.setText(displayName);
-        textView.setMaxLines(2);
+        textView.setText(UserObject.getUserName(user));
+        textView.setSingleLine(true);
         textView.setEllipsize(TextUtils.TruncateAt.END);
-        btn.addView(textView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 13, 0, 14, 0));
+        btn.addView(textView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 12, 0, isSessionAcc ? 4 : 14, 0));
+
+        if (isSessionAcc) {
+            final ImageView toggleBtn = new ImageView(getContext());
+            toggleBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            toggleBtn.setImageResource(isOnline ? R.drawable.msg_leave : R.drawable.msg_retry);
+            toggleBtn.setColorFilter(new PorterDuffColorFilter(
+                    isOnline ? SessionUiHelper.COLOR_OFFLINE : SessionUiHelper.COLOR_ONLINE,
+                    PorterDuff.Mode.MULTIPLY
+            ));
+            toggleBtn.setBackground(Theme.createSelectorDrawable(getThemedColor(Theme.key_listSelector), Theme.RIPPLE_MASK_CIRCLE_20DP));
+            toggleBtn.setContentDescription(getString(isOnline ? R.string.SessionFileDisconnect : R.string.SessionFileConnect));
+            toggleBtn.setOnClickListener(v -> {
+                if (SessionConnectionManager.isConnected(account)) {
+                    SessionConnectionManager.disconnect(account);
+                    SessionConnectionManager.showStatusBulletin(getParentActivity(), false);
+                } else {
+                    SessionConnectionManager.connect(account);
+                    SessionConnectionManager.showStatusBulletin(getParentActivity(), true);
+                }
+                if (tabs != null && tabs[INDEX_PROFILE] != null) {
+                    tabs[INDEX_PROFILE].updateConnectionDot(currentAccount);
+                }
+                if (parentMenu != null) {
+                    parentMenu.dismiss();
+                }
+            });
+            btn.addView(toggleBtn, LayoutHelper.createLinear(36, 36, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
+        }
 
         return btn;
     }
@@ -1108,9 +1160,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             }
         } else if (id == NotificationCenter.needSetDayNightTheme) {
             clearAllHiddenFragments();
-        } else if (id == NotificationCenter.mainUserInfoChanged) {
+        } else if (id == NotificationCenter.mainUserInfoChanged || id == NotificationCenter.didUpdateConnectionState) {
             if (tabs != null && tabs[INDEX_PROFILE] != null) {
                 tabs[INDEX_PROFILE].updateUserAvatar(currentAccount);
+                tabs[INDEX_PROFILE].updateConnectionDot(currentAccount);
             }
         } else if (id == NotificationCenter.contactsPermissionBadgeCheck) {
             checkContactsTabBadge();
@@ -1214,6 +1267,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             .add(NotificationCenter.notificationsCountUpdated)
             .add(NotificationCenter.updateInterfaces)
             .add(NotificationCenter.mainUserInfoChanged)
+            .add(NotificationCenter.didUpdateConnectionState)
             .add(NotificationCenter.contactsPermissionBadgeCheck)
             .add(NotificationCenter.appConfigUpdated)
             .add(NotificationCenter.currentUserPremiumStatusChanged)

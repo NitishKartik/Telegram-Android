@@ -355,6 +355,7 @@ public class ApplicationLoader extends Application {
             applicationContext = getApplicationContext();
         }
 
+        CustomApiConfig.apply(applicationContext);
         NativeLoader.initNativeLibs(ApplicationLoader.applicationContext);
 
         try {

@@ -2,6 +2,12 @@ name: Build Telegram Android APK (Session File Login)
 
 on:
   workflow_dispatch:
+    inputs:
+      inject_secrets:
+        description: "Inject TG_API_ID / TG_API_HASH secrets (keep false for shareable APK)"
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - feat/session-file-login
@@ -49,17 +55,16 @@ jobs:
         run: |
           sed -i 's/org.gradle.jvmargs=.*/org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8/' gradle.properties
 
-      - name: Inject optional custom Telegram API credentials from secrets
+      - name: Optional API credential injection
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.inject_secrets == true }}
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
         run: |
           if [ -n "$TG_API_ID" ] && [ -n "$TG_API_HASH" ]; then
-            sed -i -E "s/public static int APP_ID = [0-9]+;/public static int APP_ID = ${TG_API_ID};/" TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
-            sed -i -E "s/public static String APP_HASH = \"[^\"]+\";/public static String APP_HASH = \"${TG_API_HASH}\";/" TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+            sed -i -E 's/public static int APP_ID = [0-9]+;/public static int APP_ID = '"${TG_API_ID}"';/' TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+            sed -i -E 's/public static String APP_HASH = "[^"]+";/public static String APP_HASH = "'"${TG_API_HASH}"'";/' TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
             echo "Injected custom API credentials from GitHub Secrets."
-          else
-            echo "Using repository default API credentials (set TG_API_ID & TG_API_HASH secrets to enable your own)."
           fi
 
       - name: Build Standalone Debug APK (arm64-v8a + armeabi-v7a)
@@ -78,6 +83,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Telegram-SessionLogin-APK
+          name: Telegram-SessionLogin-v3-APK
           path: TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
           retention-days: 30

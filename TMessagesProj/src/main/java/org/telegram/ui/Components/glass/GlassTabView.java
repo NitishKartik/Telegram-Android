@@ -35,6 +35,8 @@ import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.SessionConnectionManager;
+import org.telegram.messenger.SessionUiHelper;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tlgen.*;
 import org.telegram.ui.ActionBar.Theme;
@@ -57,6 +59,10 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
     private final TextView textView;
     private final RLottieImageView imageView;
     private BackupImageView backupImageView;
+    private boolean isAvatarTab;
+    private boolean showConnectionDot;
+    private boolean isConnectionOnline = true;
+    private Paint statusDotPaint;
     private Theme.ResourcesProvider resourcesProvider;
     private final Paint paintCounterBackground = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final AnimatedTextView.AnimatedTextDrawable counter;
@@ -216,6 +222,20 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
 
         if (saveLayer) {
             canvas.restore();
+        }
+
+        if (isAvatarTab && showConnectionDot) {
+            if (statusDotPaint == null) {
+                statusDotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            }
+            final float dotCx = viewWidth / 2f + dpf2(8.5f);
+            final float dotCy = dpf2(24f);
+            final float borderR = dpf2(4.6f);
+            final float innerR = dpf2(3.3f);
+            statusDotPaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider));
+            canvas.drawCircle(dotCx, dotCy, borderR, statusDotPaint);
+            statusDotPaint.setColor(isConnectionOnline ? SessionUiHelper.COLOR_ONLINE : SessionUiHelper.COLOR_OFFLINE);
+            canvas.drawCircle(dotCx, dotCy, innerR, statusDotPaint);
         }
     }
 
@@ -495,6 +515,8 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         backupImageView.setForUserOrChat(user, avatarDrawable);
         backupImageView.setRoundRadius(dp(11));
         tab.backupImageView = backupImageView;
+        tab.isAvatarTab = true;
+        tab.updateConnectionDot(currentAccount);
 
         tab.addView(backupImageView, LayoutHelper.createFrame(22, 22, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, 5, 0, 0));
         tab.colorDefault = Theme.getColor(Theme.key_glass_tabUnselected, resourcesProvider);
@@ -508,6 +530,16 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         TLGen_User user = MessagesController.getInstance(currentAccount).getUser(UserConfig.getInstance(currentAccount).getClientUserId());
         AvatarDrawable avatarDrawable = new AvatarDrawable(user);
         backupImageView.setForUserOrChat(user, avatarDrawable);
+        updateConnectionDot(currentAccount);
+    }
+
+    public void updateConnectionDot(int currentAccount) {
+        if (!isAvatarTab) {
+            return;
+        }
+        showConnectionDot = UserConfig.getInstance(currentAccount).isClientActivated();
+        isConnectionOnline = SessionConnectionManager.isConnected(currentAccount);
+        invalidate();
     }
 
     public static GlassTabView createAttachTab(Context context, Theme.ResourcesProvider resourcesProvider) {

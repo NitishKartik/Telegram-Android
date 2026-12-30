@@ -66,6 +66,9 @@ public class UserConfig extends BaseController {
     public int loginTime;
     public boolean isSessionFileAccount;
     public volatile boolean sessionFileConnected;
+    public long sessionKeyFingerprint;
+    public String sessionFormat;
+    public int sessionDcId;
     public TLGen_help_TermsOfService unacceptedTermsOfService;
     public long autoDownloadConfigLoadTime;
 
@@ -166,6 +169,13 @@ public class UserConfig extends BaseController {
                     editor.putBoolean("suggestContacts", suggestContacts);
                     editor.putBoolean("hasSecureData", hasSecureData);
                     editor.putBoolean("isSessionFileAccount", isSessionFileAccount);
+                    editor.putLong("sessionKeyFingerprint", sessionKeyFingerprint);
+                    editor.putInt("sessionDcId", sessionDcId);
+                    if (sessionFormat != null) {
+                        editor.putString("sessionFormat", sessionFormat);
+                    } else {
+                        editor.remove("sessionFormat");
+                    }
                     editor.putBoolean("notificationsSettingsLoaded4", notificationsSettingsLoaded);
                     editor.putBoolean("notificationsSignUpSettingsLoaded", notificationsSignUpSettingsLoaded);
                     editor.putLong("autoDownloadConfigLoadTime", autoDownloadConfigLoadTime);
@@ -320,6 +330,9 @@ public class UserConfig extends BaseController {
             hasSecureData = preferences.getBoolean("hasSecureData", false);
             isSessionFileAccount = preferences.getBoolean("isSessionFileAccount", false);
             sessionFileConnected = false;
+            sessionKeyFingerprint = preferences.getLong("sessionKeyFingerprint", 0L);
+            sessionFormat = preferences.getString("sessionFormat", null);
+            sessionDcId = preferences.getInt("sessionDcId", 0);
             notificationsSettingsLoaded = preferences.getBoolean("notificationsSettingsLoaded4", false);
             notificationsSignUpSettingsLoaded = preferences.getBoolean("notificationsSignUpSettingsLoaded", false);
             autoDownloadConfigLoadTime = preferences.getLong("autoDownloadConfigLoadTime", 0);
@@ -508,6 +521,9 @@ public class UserConfig extends BaseController {
         hasSecureData = false;
         isSessionFileAccount = false;
         sessionFileConnected = false;
+        sessionKeyFingerprint = 0L;
+        sessionFormat = null;
+        sessionDcId = 0;
         loginTime = (int) (System.currentTimeMillis() / 1000);
         lastContactsSyncTime = (int) (System.currentTimeMillis() / 1000) - 23 * 60 * 60;
         lastHintsSyncTime = (int) (System.currentTimeMillis() / 1000) - 25 * 60 * 60;

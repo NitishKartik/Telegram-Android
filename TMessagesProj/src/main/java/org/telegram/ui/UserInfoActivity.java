@@ -33,6 +33,8 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.SessionConnectionManager;
+import org.telegram.messenger.SessionUiHelper;
+import org.telegram.messenger.CustomApiConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLMethod;
@@ -299,6 +301,11 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
     private static final int BUTTON_LOGOUT = 11;
     private static final int BUTTON_SESSION_TOGGLE = 12;
     private static final int BUTTON_SESSION_EXIT = 13;
+    private static final int BUTTON_SESSION_TIMER = 14;
+    private static final int BUTTON_SESSION_SINGLE = 15;
+    private static final int BUTTON_SESSION_DISCONNECT_ALL = 16;
+    private static final int BUTTON_API_CONFIG = 17;
+    private static final int INFO_SESSION_DETAILS = 18;
 
     private final ArrayList<Integer> accountNumbers = new ArrayList<>();
     private void updateAccounts() {
@@ -433,22 +440,25 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
             for (int i = 0; i < accountNumbers.size(); ++i) {
                 items.add(SettingsActivity.AccountCell.Factory.of(i, accountNumbers.get(i)));
             }
-            if (!UserConfig.hasPremiumOnAccounts()) {
-                final int moreAccounts = Math.max(0, UserConfig.getMaxAccountCount() - UserConfig.getActivatedAccountsCount());
-                items.add(UItem.asShadow(
-                    TextUtils.concat(
-                        moreAccounts > 0 ? LocaleController.formatPluralStringComma("AddAccountInfo1", moreAccounts) + " " : "",
-                        replaceSingleTag(LocaleController.formatPluralStringComma("AddAccountInfo2", UserConfig.getMaxAccountCount()), () -> {
-                            presentFragment(new PremiumPreviewFragment("add_account"));
-                        })
-                    )
-                ));
-            } else {
-                items.add(UItem.asShadow(null));
-            }
+            items.add(UItem.asShadow(null));
         }
+        items.add(UItem.asHeader(getString(R.string.SessionManagerHeader)));
+        items.add(InfoCell.Factory.of(
+            BUTTON_API_CONFIG,
+            R.drawable.msg_secret,
+            getString(R.string.ApiConfigButton),
+            CustomApiConfig.getSummary(getContext()),
+            0
+        ));
         if (SessionConnectionManager.isSessionFileAccount(currentAccount)) {
             final boolean conn = SessionConnectionManager.isConnected(currentAccount);
+            items.add(InfoCell.Factory.of(
+                INFO_SESSION_DETAILS,
+                R.drawable.msg_info,
+                SessionConnectionManager.getSessionDetailsSummary(currentAccount),
+                null,
+                0
+            ));
             items.add(InfoCell.Factory.of(
                 BUTTON_SESSION_TOGGLE,
                 conn ? R.drawable.msg_leave : R.drawable.msg_retry,
@@ -456,6 +466,30 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
                 null,
                 0
             ).accent());
+            if (SessionConnectionManager.getConnectedSessionCount() >= 2) {
+                items.add(InfoCell.Factory.of(
+                    BUTTON_SESSION_DISCONNECT_ALL,
+                    R.drawable.msg_clear,
+                    getString(R.string.SessionFileDisconnectAll),
+                    null,
+                    0
+                ));
+            }
+            items.add(InfoCell.Factory.of(
+                BUTTON_SESSION_TIMER,
+                R.drawable.msg_settings,
+                getString(R.string.SessionFileAutoDisconnectTitle),
+                SessionConnectionManager.getAutoDisconnectLabel(getContext()),
+                0
+            ));
+            boolean singleActive = SessionConnectionManager.isSingleActiveSession(getContext());
+            items.add(InfoCell.Factory.of(
+                BUTTON_SESSION_SINGLE,
+                R.drawable.msg_permissions,
+                getString(R.string.SessionFileSingleActiveTitle),
+                singleActive ? "On" : "Off",
+                0
+            ));
             items.add(InfoCell.Factory.of(
                 BUTTON_SESSION_EXIT,
                 R.drawable.msg_leave,
@@ -464,6 +498,7 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
                 0
             ).red());
         }
+        items.add(UItem.asShadow(-5, getString(R.string.SessionManagerFooter)));
         logoutRow = items.size();
         items.add(InfoCell.Factory.of(BUTTON_LOGOUT, R.drawable.msg_leave, getString(R.string.LogOut), null, 0).red());
         items.add(UItem.asShadow(-4, null));
@@ -570,6 +605,33 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
             } else {
                 SessionConnectionManager.connect(currentAccount);
                 SessionConnectionManager.showStatusBulletin(getParentActivity(), true);
+            }
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
+        } else if (item.id == BUTTON_API_CONFIG) {
+            CustomApiConfig.showConfigDialog(getParentActivity(), () -> {
+                if (listView != null && listView.adapter != null) {
+                    listView.adapter.update(true);
+                }
+            });
+        } else if (item.id == BUTTON_SESSION_DISCONNECT_ALL) {
+            SessionConnectionManager.disconnectAllNow();
+            SessionConnectionManager.showStatusBulletin(getParentActivity(), false);
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
+        } else if (item.id == BUTTON_SESSION_TIMER) {
+            SessionUiHelper.showAutoDisconnectPicker(getParentActivity(), () -> {
+                if (listView != null && listView.adapter != null) {
+                    listView.adapter.update(true);
+                }
+            });
+        } else if (item.id == BUTTON_SESSION_SINGLE) {
+            boolean next = !SessionConnectionManager.isSingleActiveSession(getContext());
+            SessionConnectionManager.setSingleActiveSession(getContext(), next);
+            if (next) {
+                SessionConnectionManager.disconnectOthers(currentAccount);
             }
             if (listView != null && listView.adapter != null) {
                 listView.adapter.update(true);

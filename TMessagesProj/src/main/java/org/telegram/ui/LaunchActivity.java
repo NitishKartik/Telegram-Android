@@ -1231,6 +1231,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         if (account == UserConfig.selectedAccount || !UserConfig.isValidAccount(account)) {
             return;
         }
+        if (SessionConnectionManager.isSingleActiveSession(this)) {
+            SessionConnectionManager.disconnectOthers(account);
+        }
         switchingAccount = true;
 
         ConnectionsManager.getInstance(currentAccount).setAppPaused(true, false);
@@ -7733,6 +7736,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             BaseFragment fragment = mainFragmentsStack.get(mainFragmentsStack.size() - 1);
             fragment.createArticleViewer(false).open((TLGen_WebPage_webPage) args[0], (String) args[1]);
         } else if (id == NotificationCenter.hasNewContactsToImport) {
+            if (UserConfig.getInstance(account).isSessionFileAccount) {
+                return;
+            }
             if (actionBarLayout == null || actionBarLayout.getFragmentStack().isEmpty()) {
                 return;
             }
@@ -8633,6 +8639,16 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         String title = null;
         int titleId = 0;
         Runnable action = null;
+        if (SessionConnectionManager.isSessionFileAccount(currentAccount) && !SessionConnectionManager.isConnected(currentAccount)) {
+            title = "SessionFileOfflineHeader";
+            titleId = R.string.SessionFileOfflineHeader;
+            action = () -> {
+                SessionConnectionManager.connect(currentAccount);
+                SessionConnectionManager.showStatusBulletin(LaunchActivity.this, true);
+            };
+            actionBarLayout.setTitleOverlayText(title, titleId, action);
+            return;
+        }
         currentConnectionState = ConnectionsManager.getInstance(currentAccount).getConnectionState();
         if (currentConnectionState == ConnectionsManager.ConnectionStateWaitingForNetwork) {
             title = "WaitingForNetwork";

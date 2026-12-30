@@ -1,30 +1,27 @@
 /*
- * Session file importer for Telegram Android.
+ * Session file & string importer for Telegram Android (v3).
  *
  * Supported formats:
  *  - Telethon .session (SQLite: sessions table)
  *  - Pyrogram v2 .session (SQLite: sessions table)
  *  - Telegram Android tgnet.dat (native binary configVersion <= 13)
+ *  - Telethon StringSession (pasted or inside a .txt file)
+ *  - Pyrogram v2 session_string (pasted or inside a .txt file)
  *
- * Security rules:
- *  - Reads strictly via Android Storage Access Framework (ACTION_OPEN_DOCUMENT)
- *  - Enforces a 20 MB maximum file size cap
- *  - Deletes temporary cache copy in finally
- *  - Zeroes sensitive key byte arrays after import
- *  - Never logs auth keys, session data, or credentials
+ * Duplicate protection:
+ *  - Blocks identical auth_key before connecting (prevents AUTH_KEY_DUPLICATED)
+ *  - Warns if a different session key belongs to an already-added user.id
  */
 
 package org.telegram.messenger;
 
-import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
-import android.os.Handler;
-import android.os.Looper;
+import android.util.Base64;
 
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tlgen.TLGen_InputUser_inputUserSelf;
@@ -38,15 +35,16 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class SessionFileImporter {
@@ -96,26 +94,47 @@ public class SessionFileImporter {
 
     public static final class ImportResult {
         public final boolean success;
+        public final boolean duplicateKey;
+        public final boolean duplicateUser;
+        public final int existingSlot;
         public final int accountSlot;
         public final TLGen_User user;
         public final String formatName;
+        public final int dcId;
+        public final long keyFingerprint;
         public final String errorMessage;
 
-        private ImportResult(boolean success, int accountSlot, TLGen_User user,
-                             String formatName, String errorMessage) {
+        private ImportResult(boolean success, boolean duplicateKey, boolean duplicateUser,
+                             int existingSlot, int accountSlot, TLGen_User user,
+                             String formatName, int dcId, long keyFingerprint, String errorMessage) {
             this.success = success;
+            this.duplicateKey = duplicateKey;
+            this.duplicateUser = duplicateUser;
+            this.existingSlot = existingSlot;
             this.accountSlot = accountSlot;
             this.user = user;
             this.formatName = formatName;
+            this.dcId = dcId;
+            this.keyFingerprint = keyFingerprint;
             this.errorMessage = errorMessage;
         }
 
-        static ImportResult ok(int accountSlot, TLGen_User user, String formatName) {
-            return new ImportResult(true, accountSlot, user, formatName, null);
+        static ImportResult ok(int accountSlot, TLGen_User user, String formatName, int dcId, long keyFingerprint) {
+            return new ImportResult(true, false, false, -1, accountSlot, user, formatName, dcId, keyFingerprint, null);
+        }
+
+        static ImportResult duplicateKey(int existingSlot, String existingName) {
+            String msg = "This session key is already added as \"" + existingName + "\".\n\n"
+                    + "Importing the same session key twice can cause Telegram to revoke it (AUTH_KEY_DUPLICATED).";
+            return new ImportResult(false, true, false, existingSlot, -1, null, null, 0, 0L, msg);
+        }
+
+        static ImportResult duplicateUser(int existingSlot, String existingName) {
+            return new ImportResult(false, false, true, existingSlot, -1, null, null, 0, 0L, existingName);
         }
 
         static ImportResult fail(String errorMessage) {
-            return new ImportResult(false, -1, null, null, errorMessage);
+            return new ImportResult(false, false, false, -1, -1, null, null, 0, 0L, errorMessage);
         }
     }
 
@@ -134,6 +153,7 @@ public class SessionFileImporter {
                 "application/octet-stream",
                 "application/x-sqlite3",
                 "application/vnd.sqlite3",
+                "text/plain",
                 "*/*"
         });
         fragment.startActivityForResult(intent, REQUEST_CODE_SESSION_FILE);
@@ -148,9 +168,10 @@ public class SessionFileImporter {
         return -1;
     }
 
-    public static void importFromUriAsync(Context context, Uri uri, int preferredSlot, ImportCallback callback) {
+    public static void importFromUriAsync(Context context, Uri uri, int preferredSlot,
+                                          boolean allowDuplicateUser, ImportCallback callback) {
         Utilities.globalQueue.postRunnable(() -> {
-            ImportResult result = importFromUriBlocking(context, uri, preferredSlot);
+            ImportResult result = importFromUriBlocking(context, uri, preferredSlot, allowDuplicateUser);
             AndroidUtilities.runOnUIThread(() -> {
                 if (callback != null) {
                     callback.onResult(result);
@@ -159,16 +180,51 @@ public class SessionFileImporter {
         });
     }
 
-    private static ImportResult importFromUriBlocking(Context context, Uri uri, int preferredSlot) {
+    public static void importFromStringAsync(String rawSession, int preferredSlot,
+                                             boolean allowDuplicateUser, ImportCallback callback) {
+        Utilities.globalQueue.postRunnable(() -> {
+            ParsedSession parsed = null;
+            try {
+                parsed = parseStringSession(rawSession);
+                if (parsed == null) {
+                    deliverFail(callback, "Unrecognized session string. Supported: Telethon StringSession and Pyrogram v2 session string.");
+                    return;
+                }
+                ImportResult res = importParsedSession(parsed, preferredSlot, allowDuplicateUser);
+                parsed = null; // wiped inside importParsedSession
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (callback != null) {
+                        callback.onResult(res);
+                    }
+                });
+            } catch (IllegalArgumentException e) {
+                deliverFail(callback, e.getMessage() != null ? e.getMessage() : "Invalid session string.");
+            } catch (Throwable t) {
+                deliverFail(callback, "Failed to parse session string: " + t.getClass().getSimpleName());
+            } finally {
+                if (parsed != null) {
+                    parsed.wipe();
+                }
+            }
+        });
+    }
+
+    private static void deliverFail(ImportCallback cb, String msg) {
+        AndroidUtilities.runOnUIThread(() -> {
+            if (cb != null) {
+                cb.onResult(ImportResult.fail(msg));
+            }
+        });
+    }
+
+    private static ImportResult importFromUriBlocking(Context context, Uri uri, int preferredSlot,
+                                                      boolean allowDuplicateUser) {
         if (context == null || uri == null) {
             return ImportResult.fail("No session file was selected.");
         }
 
         File tempFile = null;
         ParsedSession parsed = null;
-        int targetSlot = -1;
-        boolean staged = false;
-
         try {
             tempFile = copyToTempFile(context.getContentResolver(), uri, context.getCacheDir());
             if (tempFile == null || tempFile.length() == 0) {
@@ -179,21 +235,61 @@ public class SessionFileImporter {
                 parsed = parseSqliteSession(tempFile);
             } else {
                 parsed = parseTgnetDat(tempFile);
+                if (parsed == null && tempFile.length() <= 4096) {
+                    byte[] raw = readAllBytes(tempFile);
+                    try {
+                        String text = new String(raw, StandardCharsets.UTF_8).trim();
+                        parsed = parseStringSession(text);
+                    } finally {
+                        Arrays.fill(raw, (byte) 0);
+                    }
+                }
             }
 
             if (parsed == null) {
                 return ImportResult.fail(
-                        "Unsupported or invalid session file. Supported formats: Telethon .session, Pyrogram v2 .session, or Telegram Android tgnet.dat."
+                        "Unsupported or invalid session file. Supported formats: Telethon .session, Pyrogram v2 .session, Android tgnet.dat, or StringSession."
                 );
             }
+            ImportResult res = importParsedSession(parsed, preferredSlot, allowDuplicateUser);
+            parsed = null;
+            return res;
+        } catch (IllegalArgumentException e) {
+            return ImportResult.fail(e.getMessage() != null ? e.getMessage() : "Invalid session file.");
+        } catch (Throwable t) {
+            return ImportResult.fail("Failed to read session file: " + t.getClass().getSimpleName());
+        } finally {
+            if (parsed != null) {
+                parsed.wipe();
+            }
+            if (tempFile != null && tempFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tempFile.delete();
+            }
+        }
+    }
+
+    private static ImportResult importParsedSession(ParsedSession parsed, int preferredSlot,
+                                                    boolean allowDuplicateUser) {
+        int targetSlot = -1;
+        boolean staged = false;
+        try {
             if (parsed.isBot) {
                 return ImportResult.fail("Bot session files are not supported by Telegram Android user login.");
             }
             if (parsed.dcId < 1 || parsed.dcId > 5) {
-                return ImportResult.fail("Session file contains an invalid datacenter ID (" + parsed.dcId + ").");
+                return ImportResult.fail("Session contains an invalid datacenter ID (" + parsed.dcId + ").");
             }
             if (parsed.authKey == null || parsed.authKey.length != AUTH_KEY_LENGTH) {
-                return ImportResult.fail("Session file authorization key must be exactly 256 bytes.");
+                return ImportResult.fail("Session authorization key must be exactly 256 bytes.");
+            }
+
+            // Layer 1 duplicate check: exact same auth_key fingerprint (before touching Telegram servers!)
+            final long keyFingerprint = computeAuthKeyId(parsed.authKey);
+            int existingKeySlot = SessionConnectionManager.findSlotByAuthKeyId(keyFingerprint);
+            if (existingKeySlot >= 0) {
+                String existingName = getAccountLabel(existingKeySlot);
+                return ImportResult.duplicateKey(existingKeySlot, existingName);
             }
 
             targetSlot = selectAccountSlot(preferredSlot);
@@ -203,13 +299,20 @@ public class SessionFileImporter {
                 );
             }
 
+            final String importedFormat = parsed.formatName;
+            final int importedDc = parsed.dcId;
+
+            if (SessionConnectionManager.isSingleActiveSession(ApplicationLoader.applicationContext)) {
+                SessionConnectionManager.disconnectOthers(targetSlot);
+            }
+
             ConnectionsManager cm = ConnectionsManager.getInstance(targetSlot);
             UserConfig cfg = UserConfig.getInstance(targetSlot);
             cfg.isSessionFileAccount = true;
             cfg.sessionFileConnected = true;
+            cfg.syncContacts = false;
 
             staged = true;
-            final String importedFormat = parsed.formatName;
             boolean nativeOk = cm.importSession(
                     parsed.dcId,
                     parsed.serverAddress,
@@ -218,7 +321,6 @@ public class SessionFileImporter {
                     parsed.isTestBackend
             );
             parsed.wipe();
-            parsed = null;
 
             if (!nativeOk) {
                 rollbackSlot(targetSlot);
@@ -266,7 +368,7 @@ public class SessionFileImporter {
             if (!completed) {
                 cm.cancelRequest(reqId, false);
                 rollbackSlot(targetSlot);
-                return ImportResult.fail("Timed out waiting for Telegram servers. Check your internet connection and try again.");
+                return ImportResult.fail("Timed out waiting for Telegram servers. Check your internet connection and API settings.");
             }
 
             if (rpcError.get() != null) {
@@ -280,25 +382,44 @@ public class SessionFileImporter {
                 return ImportResult.fail("Could not verify the session account.");
             }
 
-            return ImportResult.ok(targetSlot, user, importedFormat);
-        } catch (IllegalArgumentException e) {
-            if (staged && targetSlot >= 0) {
-                rollbackSlot(targetSlot);
+            // Layer 2 duplicate check: same user.id via a different auth_key
+            if (!allowDuplicateUser) {
+                int existingUserSlot = SessionConnectionManager.findSlotByUserId(user.id, targetSlot);
+                if (existingUserSlot >= 0) {
+                    rollbackSlot(targetSlot);
+                    return ImportResult.duplicateUser(existingUserSlot, UserObject.getUserName(user));
+                }
             }
-            return ImportResult.fail(e.getMessage() != null ? e.getMessage() : "Invalid session file.");
+
+            return ImportResult.ok(targetSlot, user, importedFormat, importedDc, keyFingerprint);
         } catch (Throwable t) {
             if (staged && targetSlot >= 0) {
                 rollbackSlot(targetSlot);
             }
-            return ImportResult.fail("Failed to read session file: " + t.getClass().getSimpleName());
+            return ImportResult.fail("Failed to import session: " + t.getClass().getSimpleName());
         } finally {
-            if (parsed != null) {
-                parsed.wipe();
-            }
-            if (tempFile != null && tempFile.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                tempFile.delete();
-            }
+            parsed.wipe();
+        }
+    }
+
+    /** Computes standard MTProto auth_key_id (last 8 bytes of SHA-1(authKey), little-endian). */
+    public static long computeAuthKeyId(byte[] authKey) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] hash = md.digest(authKey);
+            return ByteBuffer.wrap(hash, 12, 8).order(ByteOrder.LITTLE_ENDIAN).getLong();
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    private static String getAccountLabel(int slot) {
+        try {
+            TLGen_User u = UserConfig.getInstance(slot).getCurrentUser();
+            String name = u != null ? UserObject.getUserName(u) : null;
+            return (name != null && !name.isEmpty()) ? name : ("Account " + (slot + 1));
+        } catch (Throwable ignore) {
+            return "Account " + (slot + 1);
         }
     }
 
@@ -321,6 +442,9 @@ public class SessionFileImporter {
             UserConfig cfg = UserConfig.getInstance(slot);
             cfg.isSessionFileAccount = false;
             cfg.sessionFileConnected = false;
+            cfg.sessionKeyFingerprint = 0L;
+            cfg.sessionFormat = null;
+            cfg.sessionDcId = 0;
             cfg.clearConfig();
         } catch (Throwable ignore) {
         }
@@ -346,7 +470,7 @@ public class SessionFileImporter {
             return "This session has been revoked or logged out on Telegram.";
         }
         if (upper.contains("AUTH_KEY_DUPLICATED")) {
-            return "AUTH_KEY_DUPLICATED: This session key was invalidated because it was used by two clients at the same time.";
+            return "AUTH_KEY_DUPLICATED: This session key was invalidated because it was used simultaneously by two clients.";
         }
         if (upper.contains("USER_DEACTIVATED")) {
             return "This Telegram account has been deactivated or banned.";
@@ -354,10 +478,89 @@ public class SessionFileImporter {
         if (upper.contains("BOT_METHOD_INVALID")) {
             return "Bot session files are not supported by Telegram Android user login.";
         }
+        if (upper.contains("API_ID_PUBLISHED_FLOOD")) {
+            return "The current API ID is rate-limited by Telegram. Tap API Settings and enter your own API ID & Hash from my.telegram.org.";
+        }
         if (text != null && !text.isEmpty()) {
             return "Telegram rejected the session (" + code + ": " + text + ").";
         }
         return "Telegram rejected the session (" + code + ").";
+    }
+
+    /**
+     * Parses Telethon StringSession (version '1') or Pyrogram v2 session_string.
+     */
+    public static ParsedSession parseStringSession(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String s = raw.trim().replaceAll("\\s+", "");
+        if (s.length() < 100) {
+            return null;
+        }
+
+        // Try Telethon StringSession (starts with version char '1')
+        if (s.charAt(0) == '1') {
+            byte[] data = null;
+            try {
+                data = Base64.decode(s.substring(1), Base64.URL_SAFE | Base64.NO_WRAP);
+                // IPv4: 1 (dc) + 4 (ip) + 2 (port) + 256 (key) = 263 bytes
+                // IPv6: 1 (dc) + 16 (ip) + 2 (port) + 256 (key) = 275 bytes
+                if (data.length == 263 || data.length == 275) {
+                    ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN);
+                    int dcId = bb.get() & 0xFF;
+                    int ipLen = data.length == 263 ? 4 : 16;
+                    byte[] ipBytes = new byte[ipLen];
+                    bb.get(ipBytes);
+                    int port = bb.getShort() & 0xFFFF;
+                    byte[] authKey = new byte[AUTH_KEY_LENGTH];
+                    bb.get(authKey);
+                    String ip = InetAddress.getByAddress(ipBytes).getHostAddress();
+                    boolean isTest = ip != null && KNOWN_TEST_IPS.contains(ip.trim());
+                    if (port <= 0) port = 443;
+                    return new ParsedSession("Telethon StringSession", dcId, ip, port, authKey, isTest, false);
+                }
+            } catch (Throwable ignore) {
+            } finally {
+                if (data != null) Arrays.fill(data, (byte) 0);
+            }
+        }
+
+        // Try Pyrogram v2 session_string: >BI?256sQ? (271 bytes) or old >B?256sI? (267 bytes)
+        byte[] pyro = null;
+        try {
+            String padded = s;
+            int mod = padded.length() % 4;
+            if (mod != 0) {
+                padded += "====".substring(mod);
+            }
+            pyro = Base64.decode(padded, Base64.URL_SAFE | Base64.NO_WRAP);
+            if (pyro.length == 271) {
+                ByteBuffer bb = ByteBuffer.wrap(pyro).order(ByteOrder.BIG_ENDIAN);
+                int dcId = bb.get() & 0xFF;
+                bb.getInt(); // api_id
+                boolean isTest = bb.get() != 0;
+                byte[] authKey = new byte[AUTH_KEY_LENGTH];
+                bb.get(authKey);
+                bb.getLong(); // user_id
+                boolean isBot = bb.get() != 0;
+                return new ParsedSession("Pyrogram v2 String", dcId, "", 443, authKey, isTest, isBot);
+            } else if (pyro.length == 267) {
+                ByteBuffer bb = ByteBuffer.wrap(pyro).order(ByteOrder.BIG_ENDIAN);
+                int dcId = bb.get() & 0xFF;
+                boolean isTest = bb.get() != 0;
+                byte[] authKey = new byte[AUTH_KEY_LENGTH];
+                bb.get(authKey);
+                bb.getInt(); // user_id (32-bit legacy)
+                boolean isBot = bb.get() != 0;
+                return new ParsedSession("Pyrogram String", dcId, "", 443, authKey, isTest, isBot);
+            }
+        } catch (Throwable ignore) {
+        } finally {
+            if (pyro != null) Arrays.fill(pyro, (byte) 0);
+        }
+
+        return null;
     }
 
     private static File copyToTempFile(ContentResolver resolver, Uri uri, File cacheDir) throws Exception {
@@ -411,7 +614,6 @@ public class SessionFileImporter {
                 throw new IllegalArgumentException("SQLite database does not contain a 'sessions' table.");
             }
 
-            // Pyrogram v2 schema has test_mode / is_bot / user_id
             if (cols.contains("test_mode") && cols.contains("auth_key") && cols.contains("dc_id")) {
                 String query = "SELECT dc_id, test_mode, auth_key"
                         + (cols.contains("is_bot") ? ", is_bot" : ", 0")
@@ -427,10 +629,9 @@ public class SessionFileImporter {
                 if (authKey == null || authKey.length != AUTH_KEY_LENGTH) {
                     throw new IllegalArgumentException("Pyrogram session does not contain a 256-byte auth_key.");
                 }
-                return new ParsedSession("Pyrogram v2", dcId, "", 443, authKey, isTest, isBot);
+                return new ParsedSession("Pyrogram v2 .session", dcId, "", 443, authKey, isTest, isBot);
             }
 
-            // Telethon schema: dc_id, server_address, port, auth_key, takeout_id
             if (cols.contains("dc_id") && cols.contains("auth_key") && cols.contains("server_address")) {
                 String query = "SELECT dc_id, server_address, "
                         + (cols.contains("port") ? "port" : "443")
@@ -450,7 +651,7 @@ public class SessionFileImporter {
                 if (port <= 0 || port > 65535) {
                     port = 443;
                 }
-                return new ParsedSession("Telethon", dcId, serverAddress, port, authKey, isTest, false);
+                return new ParsedSession("Telethon .session", dcId, serverAddress, port, authKey, isTest, false);
             }
 
             throw new IllegalArgumentException("Unrecognized SQLite session schema.");
@@ -484,10 +685,6 @@ public class SessionFileImporter {
         return columns;
     }
 
-    /**
-     * Parses native Telegram Android tgnet.dat (configVersion <= 13).
-     * Mirrors tgnet/ConnectionsManager::loadConfig and tgnet/Datacenter constructor.
-     */
     private static ParsedSession parseTgnetDat(File file) {
         byte[] all = readAllBytes(file);
         if (all.length < 8) {
@@ -507,33 +704,23 @@ public class SessionFileImporter {
                 return null;
             }
             boolean testBackend = readTlBool(buf);
-            if (version >= 3) {
-                readTlBool(buf); // clientBlocked
-            }
-            if (version >= 4) {
-                readTlString(buf); // lastInitSystemLangcode
-            }
+            if (version >= 3) readTlBool(buf);
+            if (version >= 4) readTlString(buf);
             boolean hasCurrent = readTlBool(buf);
             if (!hasCurrent) {
                 throw new IllegalArgumentException("tgnet.dat does not contain an active datacenter.");
             }
             int currentDcId = buf.getInt();
-            buf.getInt(); // timeDifference
-            buf.getInt(); // lastDcUpdateTime
-            buf.getLong(); // pushSessionId
-            if (version >= 2) {
-                readTlBool(buf); // registeredForInternalPush
-            }
-            if (version >= 5) {
-                buf.getInt(); // lastServerTime
-            }
+            buf.getInt();
+            buf.getInt();
+            buf.getLong();
+            if (version >= 2) readTlBool(buf);
+            if (version >= 5) buf.getInt();
             int sessionsCount = buf.getInt();
             if (sessionsCount < 0 || sessionsCount > 10000) {
                 throw new IllegalArgumentException("Corrupted tgnet.dat session list.");
             }
-            for (int i = 0; i < sessionsCount; i++) {
-                buf.getLong();
-            }
+            for (int i = 0; i < sessionsCount; i++) buf.getLong();
 
             int dcCount = buf.getInt();
             if (dcCount <= 0 || dcCount > 64) {
@@ -550,12 +737,8 @@ public class SessionFileImporter {
                     throw new IllegalArgumentException("Unsupported datacenter record version in tgnet.dat.");
                 }
                 int dcId = buf.getInt();
-                if (dcVersion >= 3) {
-                    buf.getInt(); // init version
-                }
-                if (dcVersion >= 10) {
-                    buf.getInt(); // media init version
-                }
+                if (dcVersion >= 3) buf.getInt();
+                if (dcVersion >= 10) buf.getInt();
 
                 String firstIp = "";
                 int firstPort = 443;
@@ -568,21 +751,15 @@ public class SessionFileImporter {
                     for (int a = 0; a < count; a++) {
                         String addr = readTlString(buf);
                         int port = buf.getInt();
-                        if (dcVersion >= 7) {
-                            buf.getInt(); // flags
-                        }
-                        if (dcVersion >= 11) {
-                            readTlString(buf); // secret
-                        }
+                        if (dcVersion >= 7) buf.getInt();
+                        if (dcVersion >= 11) readTlString(buf);
                         if (b == 0 && firstIp.isEmpty() && addr != null && !addr.isEmpty() && port > 0) {
                             firstIp = addr;
                             firstPort = port;
                         }
                     }
                 }
-                if (dcVersion >= 6) {
-                    readTlBool(buf); // isCdnDatacenter
-                }
+                if (dcVersion >= 6) readTlBool(buf);
 
                 int keyLen = buf.getInt();
                 byte[] key = null;
@@ -595,15 +772,12 @@ public class SessionFileImporter {
                 }
 
                 if (dcVersion >= 4) {
-                    buf.getLong(); // authKeyPermId
+                    buf.getLong();
                 } else {
                     int idLen = buf.getInt();
-                    if (idLen != 0) {
-                        buf.getLong();
-                    }
+                    if (idLen != 0) buf.getLong();
                 }
 
-                // Skip temporary keys (versions 8 and 12)
                 int[] tempVersions = new int[]{8, 12};
                 for (int tv : tempVersions) {
                     if (dcVersion >= tv) {
@@ -618,7 +792,7 @@ public class SessionFileImporter {
                     }
                 }
 
-                buf.getInt(); // authorized
+                buf.getInt();
                 int saltLists = dcVersion >= 13 ? 2 : 1;
                 for (int sl = 0; sl < saltLists; sl++) {
                     int sCount = buf.getInt();
@@ -644,7 +818,7 @@ public class SessionFileImporter {
             if (matchedKey == null) {
                 throw new IllegalArgumentException("tgnet.dat does not contain a 256-byte permanent key for DC " + currentDcId + ".");
             }
-            return new ParsedSession("Telegram Android tgnet.dat", currentDcId, matchedIp, matchedPort, matchedKey, testBackend, false);
+            return new ParsedSession("Android tgnet.dat", currentDcId, matchedIp, matchedPort, matchedKey, testBackend, false);
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Throwable t) {
@@ -655,8 +829,7 @@ public class SessionFileImporter {
     }
 
     private static boolean readTlBool(ByteBuffer buf) {
-        int val = buf.getInt();
-        return val == 0x997275b5; // TLRPC boolTrue
+        return buf.getInt() == 0x997275b5;
     }
 
     private static String readTlString(ByteBuffer buf) {
@@ -676,9 +849,7 @@ public class SessionFileImporter {
         }
         byte[] strBytes = new byte[l];
         buf.get(strBytes);
-        if (padding > 0) {
-            buf.position(buf.position() + padding);
-        }
+        if (padding > 0) buf.position(buf.position() + padding);
         return new String(strBytes, StandardCharsets.UTF_8);
     }
 
