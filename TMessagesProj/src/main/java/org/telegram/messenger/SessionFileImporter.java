@@ -350,7 +350,7 @@ public class SessionFileImporter {
                 } else if (res.duplicateUser) {
                     skippedDup++;
                     items.add(new BatchItemResult(fileName, BatchItemResult.STATUS_DUPLICATE_USER,
-                            "Account "" + res.errorMessage + "" already logged in", res.existingSlot));
+                            "Account \"" + res.errorMessage + "\" already logged in", res.existingSlot));
                 } else {
                     failed++;
                     items.add(new BatchItemResult(fileName, BatchItemResult.STATUS_FAILED,
