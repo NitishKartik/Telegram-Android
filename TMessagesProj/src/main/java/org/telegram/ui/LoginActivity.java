@@ -1307,10 +1307,15 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             MessagesController.getInstance(slot).loadWebBrowserConfig();
             MessagesController.getInstance(slot).checkPeerColors(false);
             SessionConnectionManager.resetPromptState();
-            if (getParentActivity() instanceof LaunchActivity) {
+            if (getParentActivity() instanceof LaunchActivity && slot != UserConfig.selectedAccount) {
                 ((LaunchActivity) getParentActivity()).switchToAccount(slot, true);
             } else {
-                needFinishActivity(false, false, 0);
+                clearCurrentState();
+                Bundle args = new Bundle();
+                args.putBoolean("afterSignup", false);
+                MainTabsActivity mainTabsActivity = new MainTabsActivity();
+                mainTabsActivity.prepareDialogsActivity(args);
+                presentFragment(mainTabsActivity, true);
             }
         });
     }

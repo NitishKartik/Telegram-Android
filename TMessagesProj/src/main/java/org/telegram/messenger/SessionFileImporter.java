@@ -55,7 +55,7 @@ public class SessionFileImporter {
 
     private static final long MAX_SESSION_FILE_BYTES = 20L * 1024L * 1024L;
     private static final int AUTH_KEY_LENGTH = 256;
-    private static final int VERIFY_TIMEOUT_SECONDS = 25;
+    private static final int VERIFY_TIMEOUT_SECONDS = 20;
     private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
 
     private static final Set<String> KNOWN_TEST_IPS = new HashSet<>(Arrays.asList(
@@ -258,6 +258,8 @@ public class SessionFileImporter {
                         latch.countDown();
                     },
                     ConnectionsManager.RequestFlagFailOnServerErrors
+                            | ConnectionsManager.RequestFlagWithoutLogin
+                            | ConnectionsManager.RequestFlagEnableUnauthorized
             );
 
             boolean completed = latch.await(VERIFY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
