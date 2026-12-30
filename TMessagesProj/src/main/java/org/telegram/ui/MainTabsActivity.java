@@ -722,6 +722,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         // Upstream debug items (Dump Canvas / Test) intentionally hidden for cleaner UX.
 
+        o.add(
+            R.drawable.msg_limit_accounts,
+            getString(R.string.SessionManagerTitle),
+            () -> presentFragment(new SessionManagerActivity())
+        );
+
         if (SessionConnectionManager.isSessionFileAccount(currentAccount)) {
             final boolean isConn = SessionConnectionManager.isConnected(currentAccount);
             o.add(

@@ -1243,8 +1243,13 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
     @Override
     public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
         if (requestCode == SessionFileImporter.REQUEST_CODE_SESSION_FILE) {
-            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null && getParentActivity() != null) {
-                startSessionFileImport(data.getData());
+            if (resultCode == Activity.RESULT_OK && data != null && getParentActivity() != null) {
+                List<android.net.Uri> uris = SessionFileImporter.extractUrisFromIntent(data);
+                if (uris.size() == 1) {
+                    startSessionFileImport(uris.get(0));
+                } else if (uris.size() > 1) {
+                    startBulkSessionImport(uris);
+                }
             }
             return;
         }
@@ -1341,31 +1346,14 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             return;
         }
         final int slot = result.accountSlot;
-        final TLGen_User user = result.user;
-        MessagesController.getInstance(slot).cleanup();
-        ConnectionsManager.getInstance(slot).setUserId(user.id);
-        UserConfig cfg = UserConfig.getInstance(slot);
-        cfg.clearConfig();
-        cfg.isSessionFileAccount = true;
-        cfg.sessionFileConnected = true;
-        cfg.sessionKeyFingerprint = result.keyFingerprint;
-        cfg.sessionFormat = result.formatName;
-        cfg.sessionDcId = result.dcId;
-        cfg.syncContacts = false;
-        cfg.setCurrentUser(user);
-        cfg.saveConfig(true);
-        MessagesStorage.getInstance(slot).cleanup(true);
-        ArrayList<TLGen_User> users = new ArrayList<>();
-        users.add(user);
-        MessagesStorage.getInstance(slot).putUsersAndChats(users, null, true, true);
-        MessagesController.getInstance(slot).putUser(user, false);
-        ContactsController.getInstance(slot).checkAppAccount();
-        MessagesController.getInstance(slot).checkPromoInfo(true);
-        ConnectionsManager.getInstance(slot).updateDcSettings();
-        MessagesController.getInstance(slot).loadAppConfig();
-        MessagesController.getInstance(slot).loadWebBrowserConfig();
-        MessagesController.getInstance(slot).checkPeerColors(false);
-        SessionConnectionManager.resetPromptState();
+        SessionFileImporter.finalizeImportedAccount(
+                slot,
+                result.user,
+                result.formatName,
+                result.dcId,
+                result.keyFingerprint,
+                true
+        );
         if (getParentActivity() instanceof LaunchActivity && slot != UserConfig.selectedAccount) {
             ((LaunchActivity) getParentActivity()).switchToAccount(slot, true);
         } else {
@@ -1376,6 +1364,69 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             mainTabsActivity.prepareDialogsActivity(args);
             presentFragment(mainTabsActivity, true);
         }
+    }
+
+    private void startBulkSessionImport(List<android.net.Uri> uris) {
+        if (getParentActivity() == null || uris == null || uris.isEmpty()) {
+            return;
+        }
+        if (sessionImportProgressDialog != null) {
+            try { sessionImportProgressDialog.dismiss(); } catch (Throwable ignore) {}
+        }
+        sessionImportProgressDialog = new AlertDialog(getParentActivity(), AlertDialog.ALERT_TYPE_SPINNER);
+        sessionImportProgressDialog.setMessage(LocaleController.formatString(
+                "SessionBulkProgress",
+                R.string.SessionBulkProgress,
+                1,
+                uris.size(),
+                SessionFileImporter.resolveDisplayName(getParentActivity(), uris.get(0))
+        ));
+        sessionImportProgressDialog.setCanCancel(false);
+        try {
+            sessionImportProgressDialog.show();
+        } catch (Throwable ignore) {
+        }
+        final Activity hostActivity = getParentActivity();
+        SessionFileImporter.importMultipleFromUrisAsync(
+                hostActivity.getApplicationContext(),
+                uris,
+                false,
+                (current, total, fileName) -> {
+                    if (sessionImportProgressDialog != null) {
+                        sessionImportProgressDialog.setMessage(LocaleController.formatString(
+                                "SessionBulkProgress",
+                                R.string.SessionBulkProgress,
+                                current,
+                                total,
+                                fileName
+                        ));
+                    }
+                },
+                batchResult -> {
+                    if (sessionImportProgressDialog != null) {
+                        try { sessionImportProgressDialog.dismiss(); } catch (Throwable ignore) {}
+                        sessionImportProgressDialog = null;
+                    }
+                    if (batchResult.importedCount > 0 && batchResult.firstImportedSlot >= 0) {
+                        int targetSlot = UserConfig.getInstance(UserConfig.selectedAccount).isClientActivated()
+                                ? UserConfig.selectedAccount
+                                : batchResult.firstImportedSlot;
+                        if (hostActivity instanceof LaunchActivity && targetSlot != UserConfig.selectedAccount) {
+                            ((LaunchActivity) hostActivity).switchToAccount(targetSlot, true);
+                        } else if (getParentActivity() != null) {
+                            clearCurrentState();
+                            Bundle args = new Bundle();
+                            args.putBoolean("afterSignup", false);
+                            MainTabsActivity mainTabsActivity = new MainTabsActivity();
+                            mainTabsActivity.prepareDialogsActivity(args);
+                            presentFragment(mainTabsActivity, true);
+                        }
+                    }
+                    if (!hostActivity.isFinishing()) {
+                        AndroidUtilities.runOnUIThread(() -> SessionUiHelper.showBatchImportSummaryDialog(hostActivity, batchResult), 120);
+                    }
+                }
+        );
     }
 
     private void needShowAlert(String title, String text) {

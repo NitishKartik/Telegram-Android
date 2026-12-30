@@ -15,6 +15,9 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
 
+import java.util.ArrayList;
+import java.util.Collections;
+
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.LaunchActivity;
@@ -183,6 +186,7 @@ public class SessionConnectionManager {
         }
         cfg.sessionFileConnected = true;
         ConnectionsManager cm = ConnectionsManager.getInstance(account);
+        AccountProxyConfig.applyToAccount(account, true);
         cm.setManualDisconnect(false);
         cm.setPushConnectionEnabled(false);
         cm.checkConnection();
@@ -293,6 +297,32 @@ public class SessionConnectionManager {
 
     public static void resetPromptState() {
         lastPromptedAccount = -1;
+    }
+
+    public static ArrayList<Integer> getAllActivatedAccountsSorted() {
+        ArrayList<Integer> accountNumbers = new ArrayList<>();
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            if (UserConfig.getInstance(a).isClientActivated()) {
+                accountNumbers.add(a);
+            }
+        }
+        Collections.sort(accountNumbers, (o1, o2) -> {
+            long l1 = UserConfig.getInstance(o1).loginTime;
+            long l2 = UserConfig.getInstance(o2).loginTime;
+            return Long.compare(l1, l2);
+        });
+        return accountNumbers;
+    }
+
+    public static int getOnlineAccountsCount() {
+        int count = 0;
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            UserConfig cfg = UserConfig.getInstance(a);
+            if (cfg.isClientActivated() && (!cfg.isSessionFileAccount || cfg.sessionFileConnected)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public static String getSessionDetailsSummary(int account) {

@@ -524,6 +524,7 @@ public class UserConfig extends BaseController {
         sessionKeyFingerprint = 0L;
         sessionFormat = null;
         sessionDcId = 0;
+        AccountProxyConfig.clear(currentAccount);
         loginTime = (int) (System.currentTimeMillis() / 1000);
         lastContactsSyncTime = (int) (System.currentTimeMillis() / 1000) - 23 * 60 * 60;
         lastHintsSyncTime = (int) (System.currentTimeMillis() / 1000) - 25 * 60 * 60;

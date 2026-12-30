@@ -17,6 +17,7 @@ import android.view.View;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -314,6 +315,102 @@ public class SessionUiHelper {
         });
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         builder.show();
+    }
+
+    public static void showBatchImportSummaryDialog(Activity activity, SessionFileImporter.BatchImportResult result) {
+        if (activity == null || activity.isFinishing() || result == null) {
+            return;
+        }
+        final Context ctx = activity;
+
+        LinearLayout root = new LinearLayout(ctx);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(AndroidUtilities.dp(24), AndroidUtilities.dp(2), AndroidUtilities.dp(24), AndroidUtilities.dp(4));
+
+        // Summary counters row
+        LinearLayout statsRow = new LinearLayout(ctx);
+        statsRow.setOrientation(LinearLayout.HORIZONTAL);
+        statsRow.addView(createMiniStat(ctx, String.valueOf(result.importedCount),
+                LocaleController.getString(R.string.SessionBulkStatImported), COLOR_ONLINE),
+                LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 0, 0, 4, 0));
+        statsRow.addView(createMiniStat(ctx, String.valueOf(result.skippedDuplicateCount),
+                LocaleController.getString(R.string.SessionBulkStatDuplicates), 0xFFF39C12),
+                LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 2, 0, 2, 0));
+        statsRow.addView(createMiniStat(ctx, String.valueOf(result.failedCount),
+                LocaleController.getString(R.string.SessionBulkStatFailed), COLOR_OFFLINE),
+                LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 4, 0, 0, 0));
+        root.addView(statsRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+
+        if (result.importedCount > 0) {
+            root.addView(createSubtitle(ctx, LocaleController.getString(R.string.SessionBulkOfflineHint)),
+                    LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
+        }
+
+        ScrollView scroll = new ScrollView(ctx);
+        LinearLayout list = new LinearLayout(ctx);
+        list.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < result.items.size(); i++) {
+            SessionFileImporter.BatchItemResult item = result.items.get(i);
+            int color;
+            int iconRes;
+            String prefix;
+            if (item.status == SessionFileImporter.BatchItemResult.STATUS_IMPORTED) {
+                color = COLOR_ONLINE;
+                iconRes = R.drawable.account_check;
+                prefix = "Imported";
+            } else if (item.status == SessionFileImporter.BatchItemResult.STATUS_DUPLICATE_KEY
+                    || item.status == SessionFileImporter.BatchItemResult.STATUS_DUPLICATE_USER) {
+                color = 0xFFF39C12;
+                iconRes = R.drawable.msg_info;
+                prefix = "Skipped";
+            } else {
+                color = COLOR_OFFLINE;
+                iconRes = R.drawable.msg_clear;
+                prefix = "Failed";
+            }
+            list.addView(createBulletRow(ctx, iconRes, item.fileName, prefix + " — " + item.detail, color),
+                    LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 8));
+        }
+        scroll.addView(list);
+        root.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, AndroidUtilities.dp(240)));
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(ctx);
+        builder.setTopAnimation(
+                result.importedCount > 0 ? R.raw.info : R.raw.error,
+                AlertsCreator.PERMISSIONS_REQUEST_TOP_ICON_SIZE,
+                false,
+                Theme.getColor(Theme.key_dialogTopBackground)
+        );
+        builder.setTopBackgroundColorKey(Theme.key_dialogTopBackground, null);
+        builder.setTitle(LocaleController.getString(R.string.SessionBulkSummaryTitle));
+        builder.setView(root);
+        builder.setPositiveButton(LocaleController.getString(R.string.OK), null);
+        builder.show();
+    }
+
+    private static LinearLayout createMiniStat(Context ctx, String count, String label, int color) {
+        LinearLayout box = new LinearLayout(ctx);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(AndroidUtilities.dp(6), AndroidUtilities.dp(8), AndroidUtilities.dp(6), AndroidUtilities.dp(8));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(AndroidUtilities.dp(10));
+        bg.setColor(Color.argb(24, Color.red(color), Color.green(color), Color.blue(color)));
+        box.setBackground(bg);
+
+        TextView num = new TextView(ctx);
+        num.setText(count);
+        num.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
+        num.setTypeface(AndroidUtilities.bold());
+        num.setTextColor(color);
+        box.addView(num, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+
+        TextView lbl = new TextView(ctx);
+        lbl.setText(label);
+        lbl.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+        lbl.setTextColor(Theme.getColor(Theme.key_dialogTextGray3));
+        box.addView(lbl, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 1, 0, 0));
+        return box;
     }
 
     private static TextView createSubtitle(Context ctx, String text) {

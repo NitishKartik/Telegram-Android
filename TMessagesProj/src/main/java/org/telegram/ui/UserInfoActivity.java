@@ -306,6 +306,7 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
     private static final int BUTTON_SESSION_DISCONNECT_ALL = 16;
     private static final int BUTTON_API_CONFIG = 17;
     private static final int INFO_SESSION_DETAILS = 18;
+    private static final int BUTTON_SESSION_MANAGER = 19;
 
     private final ArrayList<Integer> accountNumbers = new ArrayList<>();
     private void updateAccounts() {
@@ -443,6 +444,19 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
             items.add(UItem.asShadow(null));
         }
         items.add(UItem.asHeader(getString(R.string.SessionManagerHeader)));
+        items.add(InfoCell.Factory.of(
+            BUTTON_SESSION_MANAGER,
+            R.drawable.msg_limit_accounts,
+            getString(R.string.SessionManagerTitle),
+            LocaleController.formatString(
+                "SessionManagerSummaryCounts",
+                R.string.SessionManagerSummaryCounts,
+                UserConfig.getActivatedAccountsCount(),
+                UserConfig.MAX_ACCOUNT_COUNT,
+                SessionConnectionManager.getOnlineAccountsCount()
+            ),
+            0
+        ).accent());
         items.add(InfoCell.Factory.of(
             BUTTON_API_CONFIG,
             R.drawable.msg_secret,
@@ -609,6 +623,8 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
             if (listView != null && listView.adapter != null) {
                 listView.adapter.update(true);
             }
+        } else if (item.id == BUTTON_SESSION_MANAGER) {
+            presentFragment(new SessionManagerActivity());
         } else if (item.id == BUTTON_API_CONFIG) {
             CustomApiConfig.showConfigDialog(getParentActivity(), () -> {
                 if (listView != null && listView.adapter != null) {

@@ -17,10 +17,12 @@ package org.telegram.messenger;
 
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.ClipData;
 import android.content.Intent;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
+import android.provider.OpenableColumns;
 import android.util.Base64;
 
 import org.telegram.tgnet.ConnectionsManager;
@@ -40,8 +42,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -142,6 +146,52 @@ public class SessionFileImporter {
         void onResult(ImportResult result);
     }
 
+    public interface BatchProgressCallback {
+        void onProgress(int current, int total, String fileName);
+    }
+
+    public interface BatchCallback {
+        void onComplete(BatchImportResult result);
+    }
+
+    public static final class BatchItemResult {
+        public static final int STATUS_IMPORTED = 0;
+        public static final int STATUS_DUPLICATE_KEY = 1;
+        public static final int STATUS_DUPLICATE_USER = 2;
+        public static final int STATUS_FAILED = 3;
+
+        public final String fileName;
+        public final int status;
+        public final String detail;
+        public final int accountSlot;
+
+        BatchItemResult(String fileName, int status, String detail, int accountSlot) {
+            this.fileName = fileName != null ? fileName : "session";
+            this.status = status;
+            this.detail = detail != null ? detail : "";
+            this.accountSlot = accountSlot;
+        }
+    }
+
+    public static final class BatchImportResult {
+        public final int totalCount;
+        public final int importedCount;
+        public final int skippedDuplicateCount;
+        public final int failedCount;
+        public final int firstImportedSlot;
+        public final List<BatchItemResult> items;
+
+        BatchImportResult(int totalCount, int importedCount, int skippedDuplicateCount,
+                          int failedCount, int firstImportedSlot, List<BatchItemResult> items) {
+            this.totalCount = totalCount;
+            this.importedCount = importedCount;
+            this.skippedDuplicateCount = skippedDuplicateCount;
+            this.failedCount = failedCount;
+            this.firstImportedSlot = firstImportedSlot;
+            this.items = items;
+        }
+    }
+
     public static void openFilePicker(BaseFragment fragment) {
         if (fragment == null || fragment.getParentActivity() == null) {
             return;
@@ -149,6 +199,7 @@ public class SessionFileImporter {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
                 "application/octet-stream",
                 "application/x-sqlite3",
@@ -157,6 +208,163 @@ public class SessionFileImporter {
                 "*/*"
         });
         fragment.startActivityForResult(intent, REQUEST_CODE_SESSION_FILE);
+    }
+
+    public static List<Uri> extractUrisFromIntent(Intent data) {
+        List<Uri> uris = new ArrayList<>();
+        if (data == null) {
+            return uris;
+        }
+        ClipData clip = data.getClipData();
+        if (clip != null && clip.getItemCount() > 0) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                ClipData.Item item = clip.getItemAt(i);
+                if (item != null && item.getUri() != null) {
+                    uris.add(item.getUri());
+                }
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        return uris;
+    }
+
+    public static String resolveDisplayName(Context context, Uri uri) {
+        if (uri == null) {
+            return "session";
+        }
+        if (context != null) {
+            Cursor c = null;
+            try {
+                c = context.getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+                if (c != null && c.moveToFirst()) {
+                    String name = c.getString(0);
+                    if (name != null && !name.trim().isEmpty()) {
+                        return name.trim();
+                    }
+                }
+            } catch (Throwable ignore) {
+            } finally {
+                if (c != null) {
+                    try { c.close(); } catch (Throwable ignore) {}
+                }
+            }
+        }
+        String last = uri.getLastPathSegment();
+        if (last != null && !last.trim().isEmpty()) {
+            int slash = last.lastIndexOf('/');
+            return slash >= 0 ? last.substring(slash + 1) : last;
+        }
+        return "session";
+    }
+
+    public static void finalizeImportedAccount(int slot, TLGen_User user, String formatName,
+                                               int dcId, long keyFingerprint, boolean keepConnected) {
+        MessagesController.getInstance(slot).cleanup();
+        ConnectionsManager.getInstance(slot).setUserId(user.id);
+        UserConfig cfg = UserConfig.getInstance(slot);
+        cfg.clearConfig();
+        cfg.isSessionFileAccount = true;
+        cfg.sessionFileConnected = keepConnected;
+        cfg.sessionKeyFingerprint = keyFingerprint;
+        cfg.sessionFormat = formatName;
+        cfg.sessionDcId = dcId;
+        cfg.syncContacts = false;
+        cfg.setCurrentUser(user);
+        cfg.saveConfig(true);
+        MessagesStorage.getInstance(slot).cleanup(true);
+        ArrayList<TLGen_User> users = new ArrayList<>();
+        users.add(user);
+        MessagesStorage.getInstance(slot).putUsersAndChats(users, null, true, true);
+        MessagesController.getInstance(slot).putUser(user, false);
+        ContactsController.getInstance(slot).checkAppAccount();
+        if (keepConnected) {
+            MessagesController.getInstance(slot).checkPromoInfo(true);
+            ConnectionsManager.getInstance(slot).updateDcSettings();
+            MessagesController.getInstance(slot).loadAppConfig();
+            MessagesController.getInstance(slot).loadWebBrowserConfig();
+            MessagesController.getInstance(slot).checkPeerColors(false);
+        } else {
+            ConnectionsManager.getInstance(slot).setManualDisconnect(true);
+            NotificationCenter.getInstance(slot).postNotificationName(NotificationCenter.didUpdateConnectionState);
+            NotificationCenter.getInstance(slot).postNotificationName(NotificationCenter.mainUserInfoChanged);
+        }
+        SessionConnectionManager.resetPromptState();
+    }
+
+    public static void importMultipleFromUrisAsync(Context context, List<Uri> uris,
+                                                   boolean allowDuplicateUser,
+                                                   BatchProgressCallback progressCallback,
+                                                   BatchCallback batchCallback) {
+        final List<Uri> safeUris = uris != null ? new ArrayList<>(uris) : new ArrayList<>();
+        Utilities.globalQueue.postRunnable(() -> {
+            List<BatchItemResult> items = new ArrayList<>();
+            int imported = 0;
+            int skippedDup = 0;
+            int failed = 0;
+            int firstSlot = -1;
+            int total = safeUris.size();
+
+            for (int i = 0; i < total; i++) {
+                final Uri uri = safeUris.get(i);
+                final int index = i + 1;
+                final String fileName = resolveDisplayName(context, uri);
+
+                if (progressCallback != null) {
+                    AndroidUtilities.runOnUIThread(() -> progressCallback.onProgress(index, total, fileName));
+                }
+
+                ImportResult res = importFromUriBlocking(context, uri, -1, allowDuplicateUser);
+                if (res.success && res.user != null) {
+                    final CountDownLatch commitLatch = new CountDownLatch(1);
+                    final int slot = res.accountSlot;
+                    final TLGen_User user = res.user;
+                    final String fmt = res.formatName;
+                    final int dc = res.dcId;
+                    final long fp = res.keyFingerprint;
+                    AndroidUtilities.runOnUIThread(() -> {
+                        try {
+                            finalizeImportedAccount(slot, user, fmt, dc, fp, false);
+                        } catch (Throwable t) {
+                            FileLog.e(t);
+                        } finally {
+                            commitLatch.countDown();
+                        }
+                    });
+                    try {
+                        commitLatch.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignore) {
+                    }
+                    imported++;
+                    if (firstSlot < 0) {
+                        firstSlot = slot;
+                    }
+                    String userLabel = UserObject.getUserName(user);
+                    String detail = (userLabel != null && !userLabel.isEmpty() ? userLabel : ("Slot " + (slot + 1)))
+                            + " • " + fmt + " (DC " + dc + ")";
+                    items.add(new BatchItemResult(fileName, BatchItemResult.STATUS_IMPORTED, detail, slot));
+                } else if (res.duplicateKey) {
+                    skippedDup++;
+                    items.add(new BatchItemResult(fileName, BatchItemResult.STATUS_DUPLICATE_KEY,
+                            "Duplicate session key (already in slot " + (res.existingSlot + 1) + ")", res.existingSlot));
+                } else if (res.duplicateUser) {
+                    skippedDup++;
+                    items.add(new BatchItemResult(fileName, BatchItemResult.STATUS_DUPLICATE_USER,
+                            "Account "" + res.errorMessage + "" already logged in", res.existingSlot));
+                } else {
+                    failed++;
+                    items.add(new BatchItemResult(fileName, BatchItemResult.STATUS_FAILED,
+                            res.errorMessage != null ? res.errorMessage : "Import failed", -1));
+                }
+            }
+
+            final BatchImportResult batchResult = new BatchImportResult(total, imported, skippedDup, failed, firstSlot, items);
+            AndroidUtilities.runOnUIThread(() -> {
+                if (batchCallback != null) {
+                    batchCallback.onComplete(batchResult);
+                }
+            });
+        });
     }
 
     public static int findFreeAccountSlot() {
